@@ -156,3 +156,35 @@ Name shown to peers: `xiaoya`.
 - iPhone playback not yet user-verified (desktop verified;
   SBC is supported by iPhone, forget/re-pair first if the
   stale bond from the btopen era remains).
+
+## Chip power-off when Bluetooth is off (2026-12-12)
+
+Killing bluetoothd leaves hci0 DOWN but BT_REG_ON
+(GPIOX_21, gpio-68) high: mainline `hci_uart_close`
+only flushes, `bcm_close` (set_power false) runs only
+on serdev remove. rfkill block also does not drop the
+GPIO (measured out hi). So the BT core stayed powered
+while the web switch was off.
+
+Fix in `bluez-service`:
+
+- stop: kill daemons, unbind `hci_uart_bcm` serdev
+  (`/sys/bus/serial/drivers/hci_uart_bcm/unbind`), then
+  hold gpio68 low with `bt-power-off hold` (source
+  `rootfs/bluez/btreg.c`, static binary in NFS rootfs
+  `/usr/local/bin/bt-power-off`). Holding is required:
+  after unbind the pin is released and floats high
+  (measured gpio68=1 as input).
+- start: kill the holder, rebind serdev, wait for
+  hci0, rfkill-unblock, then start daemons as before.
+  Patchram reloads on each start (a few seconds).
+
+Verified on device: start brings controller `xiaoya`
+back (patchram + A2DP endpoints), stop leaves no
+hci0/rfkill and gpio-68 `out lo` held by bt-power-off.
+
+Note: WiFi ping loss (7-20% to gateway/NUC/desktop)
+persisted with BT fully powered off, and with WiFi
+power save set off via nl80211. Music stutter is
+therefore not (only) BT coexistence; WiFi path itself
+(signal/AP/brcmfmac) still needs investigation.
