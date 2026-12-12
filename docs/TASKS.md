@@ -258,3 +258,8 @@
 - [x] 构建 package-m1.sh 通过（构建时隔离未提交的 initramfs UBI init 改动，构建后已恢复）；镜像 out/boot-mainline-saradc-04a095b0.img 11429888B sha256 04a095b0b7d6cac92684755bb0a6c3ae7011c0733a4f628cf4b021557cab85d3，DTB poll-interval=0x19。旧镜像保留 out/boot-mainline-pre-saradc-5ad2ed42.img。
 - [x] self-flash 只刷 recovery mtd3，回读 sha 一致、ecc_failures=0，未改 bootcmd/boot/system；串口 tmux Ctrl-C 进 U-Boot，imgread dtb/kernel recovery + bootm 启动，kernel #21，NFS rootfs，SSH 恢复。
 - [x] 按键验证：/sys/class/input/input0/poll=25，raw 空闲 4094/4095，连续读 raw 200/200 成功，ADC 中断 834->1113、空闲 10s 再 +306，dmesg 无 saradc lock/timeout 错误；ai 日志 02:14:44-55 共 14 次 vol_up/vol_down 物理按键事件。前端/ai 正常运行。
+
+## 2026-12-12 蓝牙 A2DP 音箱跑通（docs/BLUETOOTH.md）
+- [x] BlueZ 5.88 + bluez-alsa 5.0.0 最新源码 Buildroot 2026.11 交叉编译，自带运行库 24MB 部署 NFS /usr/local/lib/bluez/root；配置 main/system/asound.conf + bluez-service 入仓库，defconfig 在 rootfs/bluez/。
+- [x] 修复链：原厂 bt_demo/BSA 死路弃用；Authorize service 自动应答+自动 trust；asound.conf 补系统 alsa.conf include；bluealsad Opus/AAC 堆崩溃改 SBC-only+看门狗；音量改 softvol（-60..+6dB，Master 固定 170，初始 50%）；卡顿根因 UART 115200，DTS max-speed=921600 + PCM 缓冲 500/100ms。
+- [x] 用户真机确认电脑连 xiaoya 正常播放歌曲（03:32）。待办：开机自启、网页按钮改 bluez-service、蓝牙灯效、正式镜像含蓝牙二进制、iPhone 实测。

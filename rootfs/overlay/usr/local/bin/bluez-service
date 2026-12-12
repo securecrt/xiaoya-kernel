@@ -1,0 +1,67 @@
+#!/bin/sh
+B=/usr/local/lib/bluez
+R=$B/root
+export ALSA_CONFIG_PATH=$B/asound.conf
+export ALSA_PLUGIN_DIR=$R/usr/lib/alsa-lib
+case "$1" in
+start)
+  killall btopen 2>/dev/null
+  [ -f /tmp/bt-watch.pid ] && kill $(cat /tmp/bt-watch.pid) 2>/dev/null
+  mkdir -p /run/dbus /var/lib/bluetooth
+  # BT volume rides softvol; keep Master at factory-normal 170
+  amixer -c0 sset "AD82584F Master" 170 >/dev/null 2>&1
+  killall bluealsa-aplay bluealsad bluetoothd dbus-daemon bluetoothctl 2>/dev/null
+  sleep 1
+  rm -f /run/dbus/system_bus_socket
+  $R/usr/bin/dbus-daemon --config-file=$B/system.conf --fork
+  $R/usr/libexec/bluetooth/bluetoothd -n -f $B/main.conf > /tmp/bluetoothd.log 2>&1 &
+  sleep 2
+  /usr/local/lib/bluez/root/usr/bin/bluealsad -p a2dp-sink -c -aac -c -opus --initial-volume=50 --io-rt-priority=5 > /tmp/bluealsad.log 2>&1 &
+  sleep 2
+  $R/usr/bin/bluealsa-aplay -D xiaoya -M xiaoya --mixer-control="Bluetooth" --volume=mixer --pcm-buffer-time=500000 --pcm-period-time=100000 > /tmp/bluealsa-aplay.log 2>&1 &
+  rm -f /tmp/btctl.in; mkfifo /tmp/btctl.in
+  (exec 3<>/tmp/btctl.in; $R/usr/bin/bluetoothctl --agent=NoInputNoOutput <&3 > /tmp/bluetoothctl.log 2>&1) &
+  sleep 1
+  printf 'power on\ndefault-agent\ndiscoverable on\npairable on\n' > /tmp/btctl.in
+  # Auto-accept pairing/service prompts (speaker has no display or
+  # keyboard) and trust paired devices so reconnects do not hang
+  # waiting for an Authorize-service answer nobody can give.
+  (
+    seen=""; last=0
+    while :; do
+      sleep 2
+      # bluealsad/aplay must stay up or A2DP silently stops working
+      # while the ACL stays connected; restart either if it dies.
+      pidof bluealsad >/dev/null ||         /usr/local/lib/bluez/root/usr/bin/bluealsad -p a2dp-sink -c -aac -c -opus           --initial-volume=50 --io-rt-priority=5 >> /tmp/bluealsad.log 2>&1 &
+      pidof bluealsa-aplay >/dev/null ||         /usr/local/lib/bluez/root/usr/bin/bluealsa-aplay -D xiaoya -M xiaoya           --mixer-control="Bluetooth" --volume=mixer --pcm-buffer-time=500000 --pcm-period-time=100000           >> /tmp/bluealsa-aplay.log 2>&1 &
+      n=$(grep -c 'Authorize service\|Confirm passkey' \
+        /tmp/bluetoothctl.log 2>/dev/null)
+      if [ -n "$n" ] && [ "$n" != "$last" ]; then
+        last=$n; echo yes > /tmp/btctl.in
+      fi
+      for d in /var/lib/bluetooth/*/*/; do
+        a=$(basename "$d")
+        case "$a" in
+          *:*:*:*:*:*)
+            case " $seen " in
+              *" $a "*) ;;
+              *) seen="$seen $a"; echo "trust $a" > /tmp/btctl.in ;;
+            esac
+            ;;
+        esac
+      done
+    done
+  ) &
+  echo $! > /tmp/bt-watch.pid
+  echo started
+  ;;
+stop)
+  [ -f /tmp/bt-watch.pid ] && kill $(cat /tmp/bt-watch.pid) 2>/dev/null
+  killall bluealsa-aplay bluealsad bluetoothd dbus-daemon bluetoothctl 2>/dev/null
+  echo stopped
+  ;;
+status)
+  ps | grep -E "bluetoothd|bluealsa|dbus-daemon" | grep -v grep
+  ;;
+*) echo "usage: $0 start|stop|status"; exit 1;;
+esac

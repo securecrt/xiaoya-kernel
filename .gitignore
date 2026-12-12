@@ -34,7 +34,11 @@ initramfs/firmware/
 initramfs/initramfs.cpio.gz
 rootfs/aec/build-*/
 rootfs/aec/*.tar.gz
-rootfs/overlay/usr/local/lib/
+rootfs/overlay/usr/local/lib/*
+!rootfs/overlay/usr/local/lib/bluez/
+rootfs/overlay/usr/local/lib/bluez/*
+!rootfs/overlay/usr/local/lib/bluez/*.conf
+bluez-build/
 # training data / models / audio captures
 mww-train/data/
 mww-train/features_*/
