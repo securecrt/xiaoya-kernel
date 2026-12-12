@@ -64,3 +64,5 @@ rootfs/overlay/usr/local/share/sounds/
 *.wav
 cont_runner
 *.bak-*
+rootfs/overlay/usr/local/bin/wifi-ps
+initramfs/overlay/usr/local/bin/wifi-ps

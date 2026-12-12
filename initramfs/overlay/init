@@ -43,7 +43,10 @@ echo
 echo "--- loading modules (failures non-fatal) ---"
 for m in leds-is31fl32xx cap11xx brcmfmac hci_uart; do
     echo "[init] modprobe $m"
-    if modprobe "$m" 2>/dev/null; then
+    # roamoff=1: single fixed AP at home; firmware roaming scans
+    # stall the SDIO link for seconds (music stutter, 2026-12-12).
+    if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
+    if modprobe "$m" "$@" 2>/dev/null; then
         echo "modprobe $m ok"
     else
         echo "modprobe $m FAILED (see dmesg)"

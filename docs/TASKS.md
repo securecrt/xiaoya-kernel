@@ -263,3 +263,23 @@
 - [x] BlueZ 5.88 + bluez-alsa 5.0.0 最新源码 Buildroot 2026.11 交叉编译，自带运行库 24MB 部署 NFS /usr/local/lib/bluez/root；配置 main/system/asound.conf + bluez-service 入仓库，defconfig 在 rootfs/bluez/。
 - [x] 修复链：原厂 bt_demo/BSA 死路弃用；Authorize service 自动应答+自动 trust；asound.conf 补系统 alsa.conf include；bluealsad Opus/AAC 堆崩溃改 SBC-only+看门狗；音量改 softvol（-60..+6dB，Master 固定 170，初始 50%）；卡顿根因 UART 115200，DTS max-speed=921600 + PCM 缓冲 500/100ms。
 - [x] 用户真机确认电脑连 xiaoya 正常播放歌曲（03:32）。待办：开机自启、网页按钮改 bluez-service、蓝牙灯效、正式镜像含蓝牙二进制、iPhone 实测。
+
+## 2026-12-12 WiFi 省电/漫游关 + 固定 BSSID（04:20 PST）
+- [x] 实测 power_save=on（自写静态 nl80211 工具 wifi-ps，
+  源码 tools/wifi-ps.c，音箱无 iw），已关并回读 off；
+  持久化：wifi-auto 初始+monitor 每 15s 重申 ps off，
+  二进制部署 NFS+rootfs/initramfs overlay（gitignore，
+  打包正式镜像须从源码构建）。
+- [x] 漫游关：当前仅一个 BSS（2412MHz ch1，
+  -45dBm，ASSOCIATED）；live conf + wifi-creds 钉
+  bssid + bgscan=""（BSSID 不入公开仓库）；固件漫游
+  roamoff=1 写进 initramfs/rootfs init 的 modprobe
+  （运行时参数只读，下次启动生效，未重启验证）。
+- [ ] 卡顿未消失：ps off + 蓝牙芯片断电后探针拉
+  /stream.pcm 30s 仍 maxgap 2.0s、16 次 >300ms、
+  速率 149KB/s（应 192）；音箱 ping 网关丢包
+  10-40%、台式机 ping 网关 0% 2.2ms，问题在音箱
+  WiFi 接收路径。wpa_cli STATUS 超时、dmesg 有
+  dump_station -512/-110。下一步查 AP 2.4G 设置/
+  信道、固件 nvram/txcap、SDIO 时钟，或音箱侧
+  加抖动缓冲。

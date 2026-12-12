@@ -36,7 +36,9 @@ echo "[rootfs-init] root: $(grep ' / ' /proc/mounts 2>/dev/null)"
 
 # --- modules (no-op if already loaded by initramfs) ---
 for m in leds-is31fl32xx cap11xx brcmfmac hci_uart; do
-    modprobe "$m" 2>/dev/null && echo "[rootfs-init] modprobe $m ok" \
+    # roamoff=1: no firmware roaming (see initramfs init note)
+    if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
+    modprobe "$m" "$@" 2>/dev/null && echo "[rootfs-init] modprobe $m ok" \
         || echo "[rootfs-init] modprobe $m failed/already (see dmesg)"
 done
 

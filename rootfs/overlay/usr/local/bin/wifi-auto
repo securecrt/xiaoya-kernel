@@ -38,6 +38,12 @@ cur_ip() { ip addr show wlan0 2>/dev/null | awk '/inet / {split($2,a,"/"); print
 udhcpc_pid() { cat "$UDHCPC_PIDFILE" 2>/dev/null; }
 udhcpc_alive() { p=$(udhcpc_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 
+# Power save off, re-asserted in the monitor loop: cfg80211 PS
+# polling stalls PCM/NFS for seconds (measured 2026-12-12, gaps
+# 1-3s at 192KB/s). No iw in rootfs; wifi-ps is a static nl80211
+# helper (source: tools/wifi-ps.c in xiaoya-kernel).
+ps_off() { wifi-ps wlan0 off >/dev/null 2>&1; }
+
 start_udhcpc() {
     if udhcpc_alive; then
         echo "wifi-auto: udhcpc already running (pid $(udhcpc_pid))"
@@ -105,6 +111,7 @@ fi
 
 # Persistent DHCP client: renews the adopted lease from here on.
 start_udhcpc
+ps_off
 
 # Monitor: carrier loss -> full re-run (re-associate path above;
 # udhcpc survives the exec and is not duplicated). udhcpc death
@@ -115,6 +122,7 @@ while true; do
         echo "wifi-auto: carrier lost $(date), re-associating"
         exec "$0"
     fi
+    ps_off
     if ! udhcpc_alive; then
         echo "wifi-auto: udhcpc died, restarting $(date)"
         start_udhcpc

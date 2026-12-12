@@ -5,7 +5,7 @@
 set -x
 chip-id
 if ! grep -q brcmfmac /proc/modules 2>/dev/null; then
-    modprobe brcmfmac 2>/dev/null || echo "modprobe failed (built-in? check dmesg | grep -i brcm)"
+    modprobe brcmfmac roamoff=1 2>/dev/null || echo "modprobe failed (built-in? check dmesg | grep -i brcm)"
 fi
 sleep 1
 dmesg | grep -iE 'brcm|43430|43455|firmware' | tail -20
@@ -17,6 +17,7 @@ ctrl_interface=/tmp/wpa_ctrl
 network={
     ssid="$1"
     psk="$2"
+    bgscan=""
 }
 EOF
     wpa_supplicant -B -Dnl80211 -iwlan0 -c/tmp/wpa.conf
