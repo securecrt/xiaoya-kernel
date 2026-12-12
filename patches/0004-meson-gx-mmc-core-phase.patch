@@ -1,0 +1,69 @@
+--- a/drivers/mmc/host/meson-gx-mmc.c
++++ b/drivers/mmc/host/meson-gx-mmc.c
+@@ -37,7 +37,9 @@
+ #define   CLK_TX_PHASE_MASK GENMASK(11, 10)
+ #define   CLK_RX_PHASE_MASK GENMASK(13, 12)
+ #define   CLK_PHASE_0 0
++#define   CLK_PHASE_90 1
+ #define   CLK_PHASE_180 2
++#define   CLK_PHASE_270 3
+ #define   CLK_V2_TX_DELAY_MASK GENMASK(19, 16)
+ #define   CLK_V2_RX_DELAY_MASK GENMASK(23, 20)
+ #define   CLK_V2_ALWAYS_ON BIT(24)
+@@ -160,6 +162,7 @@
+ 	struct clk *mmc_clk;
+ 	unsigned long req_rate;
+ 	bool ddr;
++	u32 core_phase;
+ 
+ 	bool dram_access_quirk;
+ 
+@@ -445,7 +448,7 @@
+ 	/* init SD_EMMC_CLOCK to sane defaults w/min clock rate */
+ 	clk_reg = CLK_ALWAYS_ON(host);
+ 	clk_reg |= CLK_DIV_MASK;
+-	clk_reg |= FIELD_PREP(CLK_CORE_PHASE_MASK, CLK_PHASE_180);
++	clk_reg |= FIELD_PREP(CLK_CORE_PHASE_MASK, host->core_phase);
+ 	clk_reg |= FIELD_PREP(CLK_TX_PHASE_MASK, CLK_PHASE_0);
+ 	clk_reg |= FIELD_PREP(CLK_RX_PHASE_MASK, CLK_PHASE_0);
+ 	if (host->mmc->caps & MMC_CAP_SDIO_IRQ)
+@@ -1170,6 +1173,21 @@
+ 	host->dram_access_quirk = device_property_read_bool(&pdev->dev,
+ 					"amlogic,dram-access-quirk");
+ 
++	/* Board-level DAT sampling phase (degrees); default keeps
++	 * the historical 180-degree setting. Some boards (vendor
++	 * firmware uses 270) need a different core phase for
++	 * reliable high-speed data transfers. */
++	host->core_phase = CLK_PHASE_180;
++	if (!device_property_read_u32(&pdev->dev,
++				      "amlogic,core-clock-phase",
++				      &host->core_phase)) {
++		if (host->core_phase % 90 || host->core_phase > 270)
++			return dev_err_probe(&pdev->dev, -EINVAL,
++					     "invalid amlogic,core-clock-phase %u\n",
++					     host->core_phase);
++		host->core_phase /= 90;
++	}
++
+ 	/* Get regulators and the supported OCR mask */
+ 	ret = mmc_regulator_get_supply(mmc);
+ 	if (ret)
+--- a/Documentation/devicetree/bindings/mmc/amlogic,meson-gx-mmc.yaml
++++ b/Documentation/devicetree/bindings/mmc/amlogic,meson-gx-mmc.yaml
+@@ -55,6 +55,15 @@
+       set when controller's internal DMA engine cannot access the DRAM memory,
+       like on the G12A dedicated SDIO controller.
+ 
++  amlogic,core-clock-phase:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    enum: [0, 90, 180, 270]
++    default: 180
++    description:
++      Core clock phase in degrees used for data sampling. Board
++      routing can require a non-default phase for reliable
++      high-speed transfers.
++
+   power-domains:
+     maxItems: 1
+ 

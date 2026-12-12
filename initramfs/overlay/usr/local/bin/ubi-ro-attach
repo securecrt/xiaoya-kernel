@@ -1,0 +1,23 @@
+#!/bin/sh
+# ubi-ro-attach <mtd-number>   e.g. ubi-ro-attach 5
+#
+# READ-ONLY UBI attach for the NAND-format verdict test (KERNEL.md §3b/§5.3).
+# Prerequisites, ALL of them, before running this:
+#   1. Raw reads first: nanddump a few eraseblocks, check ECC
+#      corrected/failed counts via mtd-info. Failed>0 at step 1024
+#      means format mismatch - STOP, do not attach anything.
+#   2. DT must mark the partition read-only and must NOT set
+#      nand-on-flash-bbt (probe would write a BBT).
+#   3. This script passes -r (read-only) to ubiattach: UBI will not
+#      run wear-levelling, will not format "empty" PEBs, will not
+#      write EC/VID headers. A writable attach on a mismatched
+#      format can destroy the stock system - that is why there is
+#      no writable helper in this image.
+# After attach: ubinfo -a ; mount -t ubifs -o ro ubi0:<vol> /mnt
+# Detach when done: ubidetach -m <mtd-number>
+set -eu
+m="${1:?usage: ubi-ro-attach <mtd-number>  (see /proc/mtd)}"
+echo "Attaching /dev/mtd$m READ-ONLY (-r). Ctrl-C now if ECC raw-read check was not done."
+sleep 2
+ubiattach -r -m "$m"
+ubinfo -a

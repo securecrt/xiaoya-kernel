@@ -1,0 +1,21 @@
+#!/bin/sh
+# PDM mic capture test: mic-test [rate] [secs] [file]
+# Defaults: 16000 Hz, 3 s, /tmp/mic.wav. Always 4ch S32_LE on
+# hw:0,3 (TODDR_A <- PDM). S16_LE is NOT supported by axg-pdm
+# (hw_params -EINVAL, "unsupported sample width"); use S32_LE
+# (S24_LE also works, 24-in-32 container). Rates 16k and 48k
+# verified on HW 2026-12-11. First ~0.5 s is filter settling
+# (RMS ~-41 dBFS transient); discard it when measuring.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RATE=${1:-16000}
+SECS=${2:-3}
+FILE=${3:-/tmp/mic.wav}
+audio-route
+echo "== TODDR_A SRC SEL (want IN 4 = PDM) =="
+amixer -c 0 sget 'TODDR_A SRC SEL' | grep Item0
+echo "== arecord hw:0,3 ${RATE}Hz 4ch S32_LE ${SECS}s -> $FILE =="
+arecord -D hw:0,3 -r "$RATE" -c 4 -f S32_LE -d "$SECS" "$FILE"
+rc=$?
+ls -l "$FILE"
+echo "done rc=$rc"
+exit $rc

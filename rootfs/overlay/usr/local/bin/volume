@@ -1,0 +1,30 @@
+#!/bin/sh
+# volume: AD82584F Master volume (amixer card 0, range 0-255).
+# POST-INVERT KERNEL semantics (verified on hardware 2026-12-11):
+# larger = louder, 0 = mute (reg 255), stock scale 120 (~-55.5dB,
+# almost inaudible) .. 170 (normal) .. 220 (stock max, ~-5.5dB);
+# 221..255 is above stock max (255 = +12dB) -- do not use.
+# WARNING: on the old invert=0 kernel the scale is reversed
+# (0 = full gain, 255 = mute); do not use mute/up/down until the
+# invert=1 kernel is flashed and amixer reads Master 228/Ch 231.
+# Usage: volume [get] | volume <0-255> | volume up|down [step]
+#        volume mute  (sets 0; previous value printed for restore)
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+set +e
+CTL='AD82584F Master'
+get() { amixer -c 0 sget "$CTL" 2>/dev/null | grep -oE 'Mono: [0-9]+' | grep -oE '[0-9]+' | head -1; }
+setv() {
+    v="$1"; case "$v" in ''|*[!0-9-]*) echo "volume: bad value '$v'" >&2; exit 2;; esac
+    [ "$v" -lt 0 ] && v=0; [ "$v" -gt 255 ] && v=255
+    amixer -c 0 sset "$CTL" "$v" >/dev/null 2>&1 || { echo "volume: amixer failed (card present? audio-route run?)" >&2; exit 1; }
+    echo "volume: $CTL = $(get)/255"
+}
+cur=$(get)
+[ -n "$cur" ] || { echo "volume: cannot read '$CTL' (no ALSA card?)" >&2; exit 1; }
+case "${1:-get}" in
+  get)  echo "volume: $CTL = $cur/255" ;;
+  up)   setv $((cur + ${2:-16})) ;;
+  down) setv $((cur - ${2:-16})) ;;
+  mute) echo "volume: muting (was $cur, restore with: volume $cur)"; setv 0 ;;
+  *)    setv "$1" ;;
+esac

@@ -1,0 +1,317 @@
+#!/bin/sh
+# nfs-auto: mount an NFS export (PVE/LAN dev share) after Wi-Fi is up.
+#
+# Skeleton for the "NFS disk for development, later NFS rootfs" plan.
+# DISABLED BY DEFAULT: with no /etc/nfs.conf and no nfsroot= on the
+# kernel cmdline this is a no-op that logs one line and exits 0.
+# See /etc/nfs.conf.example for how to enable.
+#
+# Config (parsed, never sourced - a syntax error in the conf must not
+# be able to kill anything; unknown keys are ignored):
+#   NFS_SERVER   e.g. 10.0.0.20          (empty = disabled)
+#   NFS_EXPORT   e.g. /export/xiaoya     (empty = disabled)
+#   NFS_MOUNT    default /mnt/nfs
+#   NFS_OPTS     mount -o string; empty = built-in default (see below)
+#   NFS_ROOTFS   0 = data mount only (default)
+#                1 = this mount is the future rootfs; /init runs
+#                    nfs-auto in the FOREGROUND and then switch_root's
+#                    into $NFS_MOUNT (see /init). nfs-auto itself never
+#                    switch_roots - that must happen in PID 1.
+#   NFS_IFACE    default wlan0
+#   NFS_WAIT_IP  seconds to wait for an IPv4 address, default 60
+#   NFS_RETRIES  mount attempts, default 5
+#   NFS_RETRY_DELAY  seconds between attempts, default 3
+#   NFS_MOUNT_TIMEOUT  per-attempt watchdog, default 15
+#
+# Kernel cmdline overrides (U-Boot bootargs; handy to toggle without
+# repacking the initramfs):
+#   nfsroot=<server>:<export>[,<opts>]   overrides server/export/opts
+#   nfsroot=<export>[,<opts>]            server still from conf
+#   nfsrootfs=1 | nfs_rootfs=1           same as NFS_ROOTFS=1
+#   nfsmount=<path>                      overrides NFS_MOUNT
+#
+# Dependencies (NOT yet confirmed on device - busybox/kernel lines):
+#   * Kernel: CONFIG_NFS_FS (+ CONFIG_NFS_V3 and/or CONFIG_NFS_V4,
+#     CONFIG_SUNRPC). As of 2026-12-10 kernel/config-m1.config has
+#     "# CONFIG_NFS_FS is not set", so mounting WILL fail until the
+#     kernel line enables it. This script logs that case distinctly.
+#   * Userspace, either path works (probed in this order):
+#       1. mount.nfs (nfs-utils) if present - supports NFSv4.
+#       2. busybox `mount -t nfs` - its built-in NFS mount code is
+#          NFSv2/v3 only (needs the server to offer v3 + portmapper);
+#          vers=4 in NFS_OPTS will fail on this path.
+#     The vendor busybox in the image has mount/switch_root applets;
+#     whether its mount was built with NFS support
+#     (CONFIG_FEATURE_MOUNT_NFS) is for the busybox line to confirm.
+#
+# Failure policy: log to /tmp/nfs-auto.log (+ stdout), write
+# /tmp/nfs-auto.status, ALWAYS exit 0. A dead NFS server must never
+# take down boot, SSH, or the serial shell.
+#
+# Test hooks (unset in production): NFS_CONF, NFS_CMDLINE_FILE,
+# NFS_LOG_FILE, NFS_STATUS_FILE, NFS_PROC_MOUNTS, NFS_PATH override
+# paths so the failure paths can be mocked on a build host.
+
+export PATH="${NFS_PATH:-/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+set +e
+
+CONF="${NFS_CONF:-/etc/nfs.conf}"
+CMDLINE_FILE="${NFS_CMDLINE_FILE:-/proc/cmdline}"
+LOG_FILE="${NFS_LOG_FILE:-/tmp/nfs-auto.log}"
+STATUS_FILE="${NFS_STATUS_FILE:-/tmp/nfs-auto.status}"
+PROC_MOUNTS="${NFS_PROC_MOUNTS:-/proc/mounts}"
+
+# Defaults; conf overrides, cmdline overrides conf.
+NFS_SERVER=""
+NFS_EXPORT=""
+NFS_MOUNT="/mnt/nfs"
+NFS_OPTS=""
+NFS_ROOTFS=0
+NFS_IFACE="wlan0"
+NFS_WAIT_IP=60
+NFS_RETRIES=5
+NFS_RETRY_DELAY=3
+NFS_MOUNT_TIMEOUT=15
+
+log() {
+    echo "nfs-auto: $*"
+    echo "nfs-auto: $*" >>"$LOG_FILE" 2>/dev/null
+}
+
+# status <state> [reason] - machine-readable result for /init.
+status() {
+    {
+        echo "state=$1"
+        echo "reason=${2:-}"
+        echo "mount=$NFS_MOUNT"
+        echo "server=$NFS_SERVER"
+        echo "export=$NFS_EXPORT"
+        echo "rootfs=$NFS_ROOTFS"
+    } >"$STATUS_FILE" 2>/dev/null
+}
+
+# --- parse /etc/nfs.conf (whitelisted KEY=value, no sourcing) ---
+if [ -f "$CONF" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Strip comments and surrounding whitespace.
+        line="${line%%#*}"
+        case "$line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        key="${line%%=*}"
+        val="${line#*=}"
+        # Trim whitespace around key and value (values have no spaces;
+        # mount opts are comma-separated).
+        key="$(echo "$key" | tr -d ' \t')"
+        val="$(echo "$val" | tr -d ' \t')"
+        # Strip one pair of surrounding quotes.
+        case "$val" in
+            \"*\") val="${val#\"}"; val="${val%\"}" ;;
+            \'*\') val="${val#\'}"; val="${val%\'}" ;;
+        esac
+        case "$key" in
+            NFS_SERVER)        NFS_SERVER="$val" ;;
+            NFS_EXPORT)        NFS_EXPORT="$val" ;;
+            NFS_MOUNT)         NFS_MOUNT="$val" ;;
+            NFS_OPTS)          NFS_OPTS="$val" ;;
+            NFS_ROOTFS)        NFS_ROOTFS="$val" ;;
+            NFS_IFACE)         NFS_IFACE="$val" ;;
+            NFS_WAIT_IP)       NFS_WAIT_IP="$val" ;;
+            NFS_RETRIES)       NFS_RETRIES="$val" ;;
+            NFS_RETRY_DELAY)   NFS_RETRY_DELAY="$val" ;;
+            NFS_MOUNT_TIMEOUT) NFS_MOUNT_TIMEOUT="$val" ;;
+            "") ;;
+            *) log "ignoring unknown conf key: $key" ;;
+        esac
+    done <"$CONF"
+fi
+
+# --- kernel cmdline overrides ---
+if [ -r "$CMDLINE_FILE" ]; then
+    for tok in $(cat "$CMDLINE_FILE" 2>/dev/null); do
+        case "$tok" in
+            nfsroot=*)
+                rest="${tok#nfsroot=}"
+                # Split off ",opts" (opts come after the export path).
+                case "$rest" in
+                    *,*)
+                        NFS_OPTS="${rest#*,}"
+                        rest="${rest%%,*}"
+                        ;;
+                esac
+                case "$rest" in
+                    *:/*)
+                        NFS_SERVER="${rest%%:*}"
+                        NFS_EXPORT="/${rest#*:/}"
+                        ;;
+                    /*)
+                        NFS_EXPORT="$rest"
+                        ;;
+                    *)
+                        log "ignoring malformed nfsroot=$rest"
+                        ;;
+                esac
+                ;;
+            nfsrootfs=*|nfs_rootfs=*)
+                NFS_ROOTFS="${tok#*=}"
+                ;;
+            nfsmount=*)
+                NFS_MOUNT="${tok#nfsmount=}"
+                ;;
+        esac
+    done
+fi
+
+log "start conf=$CONF server=${NFS_SERVER:-none} export=${NFS_EXPORT:-none} mount=$NFS_MOUNT rootfs=$NFS_ROOTFS"
+
+# --- disabled? (the default state) ---
+if [ -z "$NFS_SERVER" ] || [ -z "$NFS_EXPORT" ]; then
+    log "disabled (no server/export configured), nothing to do"
+    status disabled not-configured
+    exit 0
+fi
+
+# --- sanity: absolute paths, no spaces (status file is key=value) ---
+case "$NFS_MOUNT" in
+    /*) ;;
+    *) log "bad NFS_MOUNT '$NFS_MOUNT' (must be absolute)"; status failed bad-mount-path; exit 0 ;;
+esac
+case "$NFS_EXPORT" in
+    /*) ;;
+    *) log "bad NFS_EXPORT '$NFS_EXPORT' (must be absolute)"; status failed bad-export-path; exit 0 ;;
+esac
+case "$NFS_SERVER$NFS_EXPORT$NFS_MOUNT" in
+    *" "*)
+        log "spaces not allowed in server/export/mount"
+        status failed bad-config
+        exit 0
+        ;;
+esac
+# Numeric knobs: fall back to defaults if garbage.
+case "$NFS_WAIT_IP" in ''|*[!0-9]*) NFS_WAIT_IP=60 ;; esac
+case "$NFS_RETRIES" in ''|*[!0-9]*|0) NFS_RETRIES=5 ;; esac
+case "$NFS_RETRY_DELAY" in ''|*[!0-9]*) NFS_RETRY_DELAY=3 ;; esac
+case "$NFS_MOUNT_TIMEOUT" in ''|*[!0-9]*|0) NFS_MOUNT_TIMEOUT=15 ;; esac
+case "$NFS_ROOTFS" in 1) ;; *) NFS_ROOTFS=0 ;; esac
+
+# --- already mounted? (manual re-run, or init fallback re-run) ---
+if grep -q " $NFS_MOUNT " "$PROC_MOUNTS" 2>/dev/null; then
+    log "$NFS_MOUNT already mounted, nothing to do"
+    status mounted already-mounted
+    exit 0
+fi
+
+# --- wait for wlan0 IPv4 (same pattern as ssh-auto) ---
+i=0
+while [ "$i" -lt "$NFS_WAIT_IP" ]; do
+    ip addr show "$NFS_IFACE" 2>/dev/null | grep -q "inet " && break
+    sleep 1
+    i=$((i + 1))
+done
+if ! ip addr show "$NFS_IFACE" 2>/dev/null | grep -q "inet "; then
+    log "no IPv4 on $NFS_IFACE after ${NFS_WAIT_IP}s, giving up"
+    status failed no-ip
+    exit 0
+fi
+log "$NFS_IFACE has IPv4 after ${i}s"
+
+mkdir -p "$NFS_MOUNT" 2>/dev/null
+
+# --- pick mount method: mount.nfs (v4-capable) else busybox mount ---
+if command -v mount.nfs >/dev/null 2>&1; then
+    MOUNT_KIND="mount.nfs"
+else
+    MOUNT_KIND="busybox-mount"
+fi
+if [ -z "$NFS_OPTS" ]; then
+    # Defaults differ per path: busybox's NFS mount is v3-only, so
+    # never hand it vers=4. nolock avoids needing rpc.statd/lockd
+    # (no rpcbind in the initramfs). Rootfs mounts must be hard (a
+    # soft rootfs turns network hiccups into I/O errors); data
+    # mounts are soft+short timeout so a dead server cannot wedge
+    # processes touching /mnt/nfs.
+    if [ "$NFS_ROOTFS" = "1" ]; then
+        if [ "$MOUNT_KIND" = "mount.nfs" ]; then
+            NFS_OPTS="vers=4,tcp,hard,nolock"
+        else
+            NFS_OPTS="vers=3,tcp,hard,nolock"
+        fi
+    else
+        if [ "$MOUNT_KIND" = "mount.nfs" ]; then
+            NFS_OPTS="vers=4,tcp,soft,timeo=50,retrans=2,nolock"
+        else
+            NFS_OPTS="vers=3,tcp,soft,timeo=50,retrans=2,nolock"
+        fi
+    fi
+fi
+log "mounting $NFS_SERVER:$NFS_EXPORT on $NFS_MOUNT via $MOUNT_KIND opts=$NFS_OPTS"
+
+# Kernel-side hint only; still try (module autoload may surprise us).
+if [ -r /proc/filesystems ] && ! grep -qw nfs /proc/filesystems && ! grep -qw nfs4 /proc/filesystems; then
+    log "WARNING: no nfs/nfs4 in /proc/filesystems - kernel may lack CONFIG_NFS_FS"
+fi
+
+# --- mount with bounded retries + per-attempt watchdog ---
+# A hard mount against a dead server can block for a very long time;
+# the watchdog caps each attempt so /init (rootfs mode) can fall back
+# to the serial shell instead of hanging forever.
+attempt=1
+while [ "$attempt" -le "$NFS_RETRIES" ]; do
+    out="/tmp/nfs-auto.mount.$$"
+    if [ "$MOUNT_KIND" = "mount.nfs" ]; then
+        mount.nfs -o "$NFS_OPTS" "$NFS_SERVER:$NFS_EXPORT" "$NFS_MOUNT" >"$out" 2>&1 &
+    else
+        mount -t nfs -o "$NFS_OPTS" "$NFS_SERVER:$NFS_EXPORT" "$NFS_MOUNT" >"$out" 2>&1 &
+    fi
+    mpid=$!
+    # kill -0 succeeds on zombies, so also check /proc state: a mount
+    # that finished quickly must not look "hung" until the watchdog.
+    mount_alive() {
+        kill -0 "$mpid" 2>/dev/null || return 1
+        [ "$(awk '{print $3}' "/proc/$mpid/stat" 2>/dev/null)" != "Z" ]
+    }
+    waited=0
+    while mount_alive && [ "$waited" -lt "$NFS_MOUNT_TIMEOUT" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if mount_alive; then
+        log "attempt $attempt: mount hung >${NFS_MOUNT_TIMEOUT}s, killing it"
+        kill "$mpid" 2>/dev/null
+        sleep 1
+        kill -9 "$mpid" 2>/dev/null
+    fi
+    wait "$mpid" 2>/dev/null
+    rc=$?
+    # A killed mount may still have completed the mount; believe
+    # /proc/mounts over the exit code in that case.
+    if [ "$rc" -ne 0 ] && grep -q " $NFS_MOUNT " "$PROC_MOUNTS" 2>/dev/null; then
+        log "attempt $attempt: mount rc=$rc but $NFS_MOUNT is mounted, accepting"
+        rc=0
+    fi
+    if [ "$rc" -eq 0 ]; then
+        rm -f "$out"
+        log "mounted OK on attempt $attempt"
+        status mounted ok
+        exit 0
+    fi
+    log "attempt $attempt/$NFS_RETRIES failed rc=$rc: $(cat "$out" 2>/dev/null)"
+    # Unknown-filesystem errors will not fix themselves by retrying:
+    # that is the kernel/busybox NFS-support dependency, fail fast.
+    if grep -qiE "no such device|unknown filesystem|not supported|invalid argument" "$out" 2>/dev/null; then
+        log "looks like missing kernel CONFIG_NFS_FS or busybox mount NFS support; not retrying"
+        rm -f "$out"
+        status failed nfs-unsupported
+        exit 0
+    fi
+    rm -f "$out"
+    if [ "$attempt" -lt "$NFS_RETRIES" ]; then
+        sleep "$NFS_RETRY_DELAY"
+    fi
+    attempt=$((attempt + 1))
+done
+
+log "all $NFS_RETRIES mount attempts failed, giving up (boot continues without NFS)"
+status failed mount-failed
+exit 0

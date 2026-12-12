@@ -1,0 +1,15 @@
+#!/bin/sh
+# Read-only NAND/MTD inventory. Never attaches, never writes.
+echo "--- /proc/mtd ---"; cat /proc/mtd
+echo "--- mtdinfo ---"; mtdinfo 2>/dev/null
+for m in /sys/class/mtd/mtd[0-9]*; do
+    [ -d "$m" ] || continue
+    echo "$m name=$(cat $m/name) size=$(cat $m/size) erasesize=$(cat $m/erasesize) writesize=$(cat $m/writesize) oobsize=$(cat $m/oobsize) type=$(cat $m/type) flags=$(cat $m/flags)"
+done
+echo "--- UBI devices (only if something attached them; init never does) ---"
+ubinfo -a 2>/dev/null || echo "(none attached)"
+echo "--- ECC stats per MTD (watch corrected/failed counts on raw reads) ---"
+grep -i ecc /sys/class/mtd/mtd*/ecc_stats/* 2>/dev/null
+for m in /sys/class/mtd/mtd[0-9]*; do
+    [ -d "$m/ecc_stats" ] && echo "$m: corrected=$(cat $m/ecc_stats/corrected) failed=$(cat $m/ecc_stats/failed) bad_blocks=$(cat $m/ecc_stats/bad_blocks 2>/dev/null)"
+done

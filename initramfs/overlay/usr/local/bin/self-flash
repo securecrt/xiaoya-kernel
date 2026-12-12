@@ -1,0 +1,96 @@
+#!/bin/sh
+# self-flash: flash a boot image into the recovery trial slot (mtd3)
+# from the running mainline system (RAM-resident, so overwriting
+# recovery does not disturb the running kernel/initramfs).
+#
+# Usage:
+#   self-flash <image> [expected-sha256] [--reboot]
+#
+# Safety:
+#   * Hard-coded target /dev/mtd3, verified against /proc/mtd to be
+#     the "recovery" partition of exactly 16 MiB. No other partition
+#     can be selected - bootloader/tpl/misc/boot/system are read-only
+#     in the DTS and unreachable from here.
+#   * Image must fit 16 MiB and start with the ANDROID! boot magic.
+#   * sha256 of the image is computed and printed; if an expected
+#     hash is given it must match before anything is erased.
+#   * After writing, the partition is read back with nanddump and
+#     the hash compared. Any failure exits non-zero and NEVER
+#     reboots. --reboot only takes effect after a verified write.
+export PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+set +e
+
+IMG=""
+EXPECT=""
+REBOOT=0
+for a in "$@"; do
+    case "$a" in
+        --reboot) REBOOT=1 ;;
+        -h|--help)
+            echo "usage: self-flash <image> [expected-sha256] [--reboot]"
+            exit 0 ;;
+        *)
+            if [ -z "$IMG" ]; then IMG="$a";
+            elif [ -z "$EXPECT" ]; then EXPECT="$a";
+            else echo "self-flash: unexpected argument: $a" >&2; exit 2; fi ;;
+    esac
+done
+[ -n "$IMG" ] || { echo "usage: self-flash <image> [expected-sha256] [--reboot]" >&2; exit 2; }
+[ -f "$IMG" ] || { echo "self-flash: image not found: $IMG" >&2; exit 1; }
+
+# Target check: mtd3 must be recovery, 16 MiB.
+MTD_LINE=$(grep '^mtd3:' /proc/mtd 2>/dev/null)
+case "$MTD_LINE" in
+    *'"recovery"'*) ;;
+    *) echo "self-flash: /dev/mtd3 is not recovery ($MTD_LINE), refusing" >&2; exit 1 ;;
+esac
+MTD_SIZE=$(echo "$MTD_LINE" | awk '{print $2}')
+[ "$MTD_SIZE" = "01000000" ] || {
+    echo "self-flash: mtd3 size $MTD_SIZE != 01000000 (16MiB), refusing" >&2; exit 1; }
+
+SIZE=$(stat -c %s "$IMG" 2>/dev/null || wc -c <"$IMG")
+case "$SIZE" in ''|*[!0-9]*) echo "self-flash: cannot stat image" >&2; exit 1 ;; esac
+[ "$SIZE" -gt 0 ] && [ "$SIZE" -le 16777216 ] || {
+    echo "self-flash: image size $SIZE out of range (1..16777216)" >&2; exit 1; }
+
+MAGIC=$(head -c 8 "$IMG" 2>/dev/null)
+[ "$MAGIC" = "ANDROID!" ] || {
+    echo "self-flash: bad magic '$MAGIC' (want ANDROID!), refusing" >&2; exit 1; }
+
+for t in flash_erase nandwrite nanddump sha256sum; do
+    command -v "$t" >/dev/null 2>&1 || {
+        echo "self-flash: missing tool $t" >&2; exit 1; }
+done
+
+HASH=$(sha256sum "$IMG" | awk '{print $1}')
+echo "self-flash: image=$IMG size=$SIZE sha256=$HASH"
+if [ -n "$EXPECT" ] && [ "$EXPECT" != "$HASH" ]; then
+    echo "self-flash: sha256 mismatch, expected $EXPECT" >&2
+    echo "self-flash: nothing erased" >&2
+    exit 1
+fi
+
+echo "self-flash: erasing /dev/mtd3 (recovery)..."
+flash_erase /dev/mtd3 0 0 || { echo "self-flash: flash_erase FAILED" >&2; exit 1; }
+
+echo "self-flash: writing..."
+nandwrite -p /dev/mtd3 "$IMG" || { echo "self-flash: nandwrite FAILED" >&2; exit 1; }
+
+echo "self-flash: reading back $SIZE bytes..."
+READBACK=$(nanddump -l "$SIZE" /dev/mtd3 2>/dev/null | sha256sum | awk '{print $1}')
+echo "self-flash: readback sha256=$READBACK"
+if [ "$READBACK" != "$HASH" ]; then
+    echo "self-flash: READBACK MISMATCH - recovery slot is BAD, do not reboot into it" >&2
+    echo "self-flash: stock boot partition is untouched; power-cycle returns to stock" >&2
+    exit 1
+fi
+
+echo "self-flash: OK - recovery slot verified"
+if [ "$REBOOT" = "1" ]; then
+    echo "self-flash: rebooting (U-Boot must auto-boot recovery or use serial)"
+    sync
+    reboot
+else
+    echo "self-flash: not rebooting (pass --reboot to reboot after verified flash)"
+fi
+exit 0

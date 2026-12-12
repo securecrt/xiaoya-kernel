@@ -1,0 +1,88 @@
+#!/bin/sh
+# 晓雅 Mini mainline rootfs init (NFS root via switch_root, or
+# standalone). PID 1: must never exit. Every helper is failure-
+# isolated (background subshell / || true); a broken helper must
+# not take down boot, SSH, or the serial shell.
+# HARD RULE inherited from initramfs: never writes NAND.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export TERM=vt100
+# Timezone America/Los_Angeles: /etc/localtime tzfile is primary;
+# TZ (US DST rules) covers shells/tools that ignore it.
+export TZ=PST8PDT,M3.2.0,M11.1.0
+export PS1='xiaoya# '
+set +e
+echo "[rootfs-init] start (pid $$)"
+
+# --- API mounts (initramfs may have --move'd some already) ---
+mkdir -p /proc /sys /dev /dev/pts /dev/shm /tmp /run /mnt/nfs /var/run
+grep -q ' /proc ' /proc/mounts 2>/dev/null || mount -t proc proc /proc
+grep -q ' /sys ' /proc/mounts 2>/dev/null || mount -t sysfs sysfs /sys
+grep -q ' /dev ' /proc/mounts 2>/dev/null || mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /dev/shm 2>/dev/null
+# /tmp and /run as tmpfs: logs/state are volatile, keep NFS clean.
+# (If /run was moved from initramfs it is already tmpfs.)
+grep -q ' /tmp ' /proc/mounts 2>/dev/null || mount -t tmpfs tmpfs /tmp 2>/dev/null
+grep -q ' /run ' /proc/mounts 2>/dev/null || mount -t tmpfs tmpfs /run 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mkdir -p /run/wpa_supplicant /tmp/dropbear
+
+hostname xiaoya 2>/dev/null
+dmesg -n 7 2>/dev/null
+echo "[rootfs-init] kernel: $(uname -a)"
+echo "[rootfs-init] root: $(grep ' / ' /proc/mounts 2>/dev/null)"
+
+# --- modules (no-op if already loaded by initramfs) ---
+for m in leds-is31fl32xx cap11xx brcmfmac hci_uart; do
+    modprobe "$m" 2>/dev/null && echo "[rootfs-init] modprobe $m ok" \
+        || echo "[rootfs-init] modprobe $m failed/already (see dmesg)"
+done
+
+# --- CPU frequency: schedutil once cpufreq appears (needs
+# COMMON_CLK_SCPI kernel; no-op on kernels without cpufreq) ---
+( i=0; while [ ! -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && [  -lt 30 ]; do sleep 1; i=1; done
+  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      [ -e "" ] && echo schedutil > "" 2>/dev/null
+  done
+  echo "cpufreq governor: powersave" ) >/tmp/cpufreq.log 2>&1 &
+
+# --- helpers, all background + isolated, logs in /tmp ---
+echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
+( wifi-auto ) >/dev/null 2>&1 &
+# NTP step + discipline (board boots at 1970, no RTC). Background
+# + failure-isolated like every helper; waits for Wi-Fi/DHCP itself.
+( time-sync ) >/dev/null 2>&1 &
+( ssh-auto ) >/dev/null 2>&1 &
+( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  audio-route; echo "audio-route done" ) >/tmp/audio-route.log 2>&1 &
+( i=0; while [ ! -d /sys/class/leds ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
+  led all 12; echo "led initial dim 12 (36 mono channels)" ) >/tmp/led.log 2>&1 &
+
+# xiaoya-frontend: VAD-gated sherpa-onnx keyword spotting (transition
+# scheme, WAKE-EVAL.md). Background + supervisor-respawned,
+# failure-isolated; owns hw:0,3 (xiaoya-frontend-service stop hands capture
+# back to mic-vad; stop that before mic-test). Crash-loop falls
+# back to mic-vad-service automatically. Log /tmp/xiaoya-frontend.log.
+# Model load over NFS takes ~10 s after start.
+( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  sleep 2; if grep -q '"frontend_mode": *"turen"' /etc/xiaoya/config.json 2>/dev/null; then turen-service start; else xiaoya-frontend-service start; fi ) >/tmp/frontend-init.log 2>&1 &
+
+# xiaoya-ai: Gemini Live conversation; wake/mic via xiaoya-frontend
+# socket. Failure-isolated supervisor; web admin on :8080.
+# Enabled 2026-12-11: AD82584F invert=1 kernel verified on
+# hardware (Master 228/Ch 231, stock 120..220 scale, config 170).
+( sleep 5; ai-service start ) >/tmp/ai-init.log 2>&1 &
+
+echo "[rootfs-init] helpers: led | volume | status | mic-test | amp-test | xiaoya-frontend-service | mic-vad-service | wifi-scan | chip-id | mtd-info | self-flash"
+echo "[rootfs-init] spawning serial shell"
+
+# Respawn root shell on serial console forever; Ctrl-C must not
+# kill PID 1 (that would panic the kernel).
+trap '' INT
+while true; do
+    setsid sh -c 'exec sh </dev/console >/dev/console 2>&1'
+    echo "[rootfs-init] shell exited, respawning in 1s..."
+    sleep 1
+done

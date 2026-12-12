@@ -1,0 +1,48 @@
+# /etc/nfs.conf.example - NFS mount config for nfs-auto (DISABLED).
+#
+# To enable the data mount: copy this file to /etc/nfs.conf in the
+# overlay (initramfs/overlay/etc/nfs.conf), set NFS_SERVER/NFS_EXPORT,
+# repack. Or skip the file and pass nfsroot=<server>:<export> in the
+# U-Boot bootargs. With neither, nfs-auto is a no-op.
+#
+# Format: plain KEY=value, one per line, no spaces in values.
+# Parsed by nfs-auto, never sourced as shell code.
+
+# NFS server on the LAN (PVE host / NAS). Empty = disabled.
+#NFS_SERVER=10.0.0.20
+# Exported path on the server. Empty = disabled.
+#NFS_EXPORT=/export/xiaoya
+
+# Where to mount it in the initramfs.
+#NFS_MOUNT=/mnt/nfs
+
+# Mount options. Empty = nfs-auto default:
+#   mount.nfs present : vers=4,tcp,soft,timeo=50,retrans=2,nolock
+#   busybox mount only: vers=3,tcp,soft,timeo=50,retrans=2,nolock
+# (busybox's built-in NFS mount is v3-only; vers=4 needs mount.nfs
+# from nfs-utils plus kernel CONFIG_NFS_V4. Server must offer v3 +
+# portmapper for the busybox path. Kernel needs CONFIG_NFS_FS -
+# not in kernel/config-m1.config yet as of 2026-12-10.)
+#NFS_OPTS=
+
+# 0 = data mount only (default): nfs-auto runs in the background,
+#     boot never waits for it.
+# 1 = NFS rootfs: /init runs nfs-auto in the foreground (bounded by
+#     NFS_WAIT_IP + NFS_RETRIES*NFS_MOUNT_TIMEOUT), and if the mount
+#     succeeds and $NFS_MOUNT/sbin/init is executable, PID 1
+#     switch_root's into it. Any failure falls back to the initramfs
+#     serial shell. Equivalent cmdline toggle: nfsrootfs=1.
+#     RISKS before enabling: Wi-Fi association lives in the
+#     initramfs wpa_supplicant - the new rootfs must take over Wi-Fi
+#     (same SSID, ideally a DHCP-reserved IP) without a long drop,
+#     or the NFS root stalls; the rootfs must mount its own
+#     proc/sys/dev and bring up its own SSH; dropbear from the
+#     initramfs is killed before switch_root, wpa_supplicant is not.
+#NFS_ROOTFS=0
+
+# Tuning (defaults shown):
+#NFS_IFACE=wlan0
+#NFS_WAIT_IP=60
+#NFS_RETRIES=5
+#NFS_RETRY_DELAY=3
+#NFS_MOUNT_TIMEOUT=15

@@ -1,0 +1,62 @@
+#!/bin/sh
+# led: SN3236 LED ring control via /sys/class/leds.
+# HW (verified on device 2026-12-11): 36 MONO channels
+# ring:pos<N>:ch<M> with N=0..35 (one channel per position; the
+# ch<M> suffix is the SN3236 output number, a fixed permutation),
+# max_brightness 255, plus net-led / sys-led / remote-led /
+# xmla-led (max 1). There is no per-position RGB triplet.
+# Usage:
+#   led list              list LED devices + brightness
+#   led off               ring all off
+#   led all <0-255>       ring all 36 channels to value
+#   led pos <0-35> <0-255>  single position to value
+#   led get               ring summary + per-position values
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+set +e
+LEDS=/sys/class/leds
+[ -d "$LEDS" ] || { echo "led: no $LEDS (module leds-is31fl32xx loaded?)"; exit 1; }
+
+clamp() { case "$1" in ''|*[!0-9]*) echo 0;; *) [ "$1" -gt 255 ] && echo 255 || echo "$1";; esac; }
+# device dir for position N (colon in glob prevents pos1 matching pos10..)
+posdev() { ls -d "$LEDS/ring:pos$1:ch"* 2>/dev/null | head -1; }
+
+case "${1:-get}" in
+  list)
+    for d in "$LEDS"/*; do
+        [ -e "$d/brightness" ] || continue
+        echo "$(basename "$d") brightness=$(cat "$d/brightness" 2>/dev/null) max=$(cat "$d/max_brightness" 2>/dev/null)"
+    done ;;
+  off)
+    for d in "$LEDS"/ring:pos*:ch*; do [ -e "$d/brightness" ] && echo 0 > "$d/brightness"; done
+    echo "led: ring off (36 channels)" ;;
+  all)
+    v=$(clamp "${2:-0}")
+    for d in "$LEDS"/ring:pos*:ch*; do [ -e "$d/brightness" ] && echo "$v" > "$d/brightness"; done
+    echo "led: ring all=$v (36 channels)" ;;
+  pos)
+    n="${2:-}"; case "$n" in ''|*[!0-9]*) echo "usage: led pos <0-35> <0-255>" >&2; exit 2;; esac
+    [ "$n" -le 35 ] || { echo "usage: led pos <0-35> <0-255>" >&2; exit 2; }
+    d=$(posdev "$n")
+    [ -n "$d" ] || { echo "led: no channel for pos $n" >&2; exit 1; }
+    v=$(clamp "${3:-0}")
+    echo "$v" > "$d/brightness" 2>/dev/null || { echo "led: write failed for $(basename "$d")" >&2; exit 1; }
+    echo "led: pos $n ($(basename "$d")) = $v" ;;
+  get)
+    n=0; sum=0; max=0; vals=""
+    i=0
+    while [ "$i" -le 35 ]; do
+        d=$(posdev "$i")
+        if [ -n "$d" ] && [ -e "$d/brightness" ]; then
+            b=$(cat "$d/brightness" 2>/dev/null); n=$((n+1)); sum=$((sum+b))
+            [ "$b" -gt "$max" ] && max=$b
+            vals="$vals $i:$b"
+        fi
+        i=$((i+1))
+    done
+    echo "led: ring channels=$n avg=$((n ? sum/n : 0)) max=$max"
+    echo "led: pos values:$vals"
+    for x in net-led sys-led remote-led xmla-led; do
+        [ -e "$LEDS/$x/brightness" ] && echo "led: $x=$(cat "$LEDS/$x/brightness")"
+    done ;;
+  *) echo "usage: led [list|off|all <v>|pos <0-35> <v>|get]" >&2; exit 2 ;;
+esac

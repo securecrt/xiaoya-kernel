@@ -1,0 +1,122 @@
+#!/bin/sh
+# wifi-auto (rootfs): ensure wlan0 associated + DHCP lease kept
+# renewed, forever. The root filesystem is NFS over wlan0, so
+# the association and the IP address are a lifeline:
+#   * switch_root case: the initramfs wpa_supplicant is
+#     deliberately NOT killed (it holds the association) but
+#     its ctrl socket was created under the initramfs /var/run,
+#     which does not survive switch_root (only /run is moved),
+#     so wpa_cli cannot talk to the adopted supplicant. Adoption
+#     is judged by carrier+IPv4. We do NOT restart a working
+#     supplicant just to regain the ctrl socket - that would
+#     drop the association under the NFS root for cosmetics.
+#     (Initramfs wifi-auto now symlinks /var/run -> /run so the
+#     socket survives switch_root once that image is repacked.)
+#   * DHCP: the initramfs udhcpc was one-shot (-q) and is gone
+#     after switch_root, so nobody renewed the lease. This
+#     script starts a persistent udhcpc that requests the
+#     CURRENT address (-r) and renews at T1/T2/expiry. The
+#     lease script (/usr/share/udhcpc/default.script) never
+#     flushes the address, so deconfig/leasefail/NAK cannot
+#     sever NFS; a changed IP is added as a secondary address.
+#   * Never flush a working IP. Only re-associate if carrier
+#     is actually lost; then replace the supplicant (new one
+#     gets a ctrl socket in /run/wpa_supplicant) and force a
+#     DHCP renew (SIGUSR1) once carrier returns.
+# A DHCP reservation for this MAC (and for the NFS server) is
+# still the real fix for IP stability - see PROGRESS notes.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+exec >>/tmp/wifi-auto.log 2>&1
+set +e
+echo "wifi-auto: start $(date)"
+CONF=/etc/wpa_supplicant.conf
+UDHCPC_PIDFILE=/run/udhcpc.pid
+
+has_ip() { ip addr show wlan0 2>/dev/null | grep -q 'inet '; }
+carrier() { [ "$(cat /sys/class/net/wlan0/carrier 2>/dev/null)" = "1" ]; }
+cur_ip() { ip addr show wlan0 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}'; }
+udhcpc_pid() { cat "$UDHCPC_PIDFILE" 2>/dev/null; }
+udhcpc_alive() { p=$(udhcpc_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+start_udhcpc() {
+    if udhcpc_alive; then
+        echo "wifi-auto: udhcpc already running (pid $(udhcpc_pid))"
+        return 0
+    fi
+    ip=$(cur_ip)
+    echo "wifi-auto: starting persistent udhcpc (requesting ${ip:-any})"
+    # -b: background if no lease yet (keep retrying, -A pause);
+    # no -q: stay resident to renew. -O ntpsrv asks for DHCP
+    # option 42 so time-sync can prefer LAN NTP servers.
+    if [ -n "$ip" ]; then
+        udhcpc -i wlan0 -r "$ip" -x hostname:xiaoya -O ntpsrv \
+            -p "$UDHCPC_PIDFILE" -t 5 -T 3 -A 20 -b \
+            -s /usr/share/udhcpc/default.script
+    else
+        udhcpc -i wlan0 -x hostname:xiaoya -O ntpsrv \
+            -p "$UDHCPC_PIDFILE" -t 5 -T 3 -A 20 -b \
+            -s /usr/share/udhcpc/default.script
+    fi
+    echo "wifi-auto: udhcpc launch rc=$? pid=$(udhcpc_pid)"
+}
+
+wpa_status() {
+    for d in /run/wpa_supplicant /var/run/wpa_supplicant; do
+        out=$(wpa_cli -p "$d" status 2>/dev/null)
+        if echo "$out" | grep -q wpa_state; then
+            echo "$out" | grep -E 'wpa_state|ssid|ip_address'
+            return 0
+        fi
+    done
+    echo "wifi-auto: no wpa ctrl socket (adopted initramfs supplicant)"
+    return 1
+}
+
+i=0
+while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+[ -e /sys/class/net/wlan0 ] || { echo "wifi-auto: wlan0 never appeared"; exit 1; }
+ip link set wlan0 up 2>/dev/null
+
+if carrier && has_ip; then
+    echo "wifi-auto: wlan0 already associated with IP (adopted from initramfs)"
+    ip addr show wlan0 | grep 'inet '
+    wpa_status
+else
+    [ -f "$CONF" ] || { echo "wifi-auto: no $CONF"; exit 0; }
+    if grep -q CHANGE_ME "$CONF"; then echo "wifi-auto: template config, skipping"; exit 0; fi
+    mkdir -p /run/wpa_supplicant
+    # A stale supplicant (initramfs one, carrier lost) would fight
+    # for the interface; replace it only in this not-associated path.
+    killall wpa_supplicant 2>/dev/null; sleep 1
+    wpa_supplicant -B -Dnl80211 -iwlan0 -c"$CONF" || { echo "wifi-auto: wpa_supplicant failed"; exit 1; }
+    i=0
+    while [ $i -lt 30 ]; do carrier && break; sleep 1; i=$((i+1)); done
+    wpa_status
+    echo "wifi-auto: bring-up done (carrier=$(cat /sys/class/net/wlan0/carrier 2>/dev/null))"
+    ip addr show wlan0; ip route
+    # Association (re)established: if udhcpc survived from before,
+    # force an immediate renew instead of waiting for lease timers
+    # that may have fired while the link was down.
+    if udhcpc_alive; then
+        echo "wifi-auto: SIGUSR1 renew to udhcpc pid $(udhcpc_pid)"
+        kill -USR1 "$(udhcpc_pid)" 2>/dev/null
+    fi
+fi
+
+# Persistent DHCP client: renews the adopted lease from here on.
+start_udhcpc
+
+# Monitor: carrier loss -> full re-run (re-associate path above;
+# udhcpc survives the exec and is not duplicated). udhcpc death
+# -> restart it (it re-requests the current address).
+while true; do
+    sleep 15
+    if ! carrier; then
+        echo "wifi-auto: carrier lost $(date), re-associating"
+        exec "$0"
+    fi
+    if ! udhcpc_alive; then
+        echo "wifi-auto: udhcpc died, restarting $(date)"
+        start_udhcpc
+    fi
+done

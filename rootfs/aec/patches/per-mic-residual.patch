@@ -1,0 +1,149 @@
+Per-mic residual echo (xiaoya fork of SpeexDSP 1.2.1).
+
+Stock libr2aec preprocess_run(state, buf, mic_idx, aecFlag)
+takes the residual-echo spectrum per mic channel
+(echo_get_residual offset = mic_idx*frame). Upstream
+speex_echo_get_residual is not multi-channel aware (mdf.c
+FIXME), so all per-mic preprocess states shared one estimate.
+This patch tracks last_y per channel and adds
+SPEEX_PREPROCESS_SET_ECHO_CHANNEL (48) to select it.
+Applied by build-aec.sh after extracting the tarball.
+
+--- a/include/speex/speex_preprocess.h
++++ b/include/speex/speex_preprocess.h
+@@ -207,6 +207,10 @@
+ #define SPEEX_PREPROCESS_GET_PROB 45
+ 
+ /** Set preprocessor Automatic Gain Control level (int32) */
++#define SPEEX_PREPROCESS_SET_ECHO_CHANNEL 48
++/**< int32: mic channel index for per-mic residual echo
++ * (xiaoya fork, stock libr2aec preprocess_run mic_idx) */
++#define SPEEX_PREPROCESS_GET_ECHO_CHANNEL 49
+ #define SPEEX_PREPROCESS_SET_AGC_TARGET 46
+ /** Get preprocessor Automatic Gain Control level (int32) */
+ #define SPEEX_PREPROCESS_GET_AGC_TARGET 47
+--- a/libspeexdsp/mdf.c
++++ b/libspeexdsp/mdf.c
+@@ -120,6 +120,7 @@
+ #define PLAYBACK_DELAY 2
+ 
+ void speex_echo_get_residual(SpeexEchoState *st, spx_word32_t *Yout, int len);
++void speex_echo_get_residual_mc(SpeexEchoState *st, spx_word32_t *Yout, int len, int chan);
+ 
+ 
+ /** Speex echo cancellation state. */
+@@ -545,7 +546,7 @@
+       st->Eh[i] = 0;
+       st->Yh[i] = 0;
+    }
+-   for (i=0;i<st->frame_size;i++)
++   for (i=0;i<N*C;i++)
+    {
+       st->last_y[i] = 0;
+    }
+@@ -1170,15 +1171,24 @@
+       st->sum_adapt = ADD32(st->sum_adapt,adapt_rate);
+    }
+ 
+-   /* FIXME: MC conversion required */
+-      for (i=0;i<st->frame_size;i++)
+-         st->last_y[i] = st->last_y[st->frame_size+i];
+-   if (st->adapted)
++   /* xiaoya fork: per-mic last_y (stock libr2aec tracks the
++    * residual echo per mic channel; upstream FIXME shared one
++    * interleaved slice across all preprocess states).
++    * last_y layout: C channels x window_size. */
++   for (chan=0;chan<C;chan++)
+    {
+-      /* If the filter is adapted, take the filtered echo */
++      spx_word16_t *ly = st->last_y + chan*st->window_size;
+       for (i=0;i<st->frame_size;i++)
+-         st->last_y[st->frame_size+i] = in[i]-out[i];
+-   } else {
++         ly[i] = ly[st->frame_size+i];
++      if (st->adapted)
++      {
++         /* If the filter is adapted, take the filtered echo */
++         for (i=0;i<st->frame_size;i++)
++            ly[st->frame_size+i] = in[i*C+chan]-out[i*C+chan];
++      }
++   }
++   if (!st->adapted)
++   {
+       /* If filter isn't adapted yet, all we can do is take the far end signal directly */
+       /* moved earlier: for (i=0;i<N;i++)
+       st->last_y[i] = st->x[i];*/
+@@ -1189,15 +1199,24 @@
+ /* Compute spectrum of estimated echo for use in an echo post-filter */
+ void speex_echo_get_residual(SpeexEchoState *st, spx_word32_t *residual_echo, int len)
+ {
++   speex_echo_get_residual_mc(st, residual_echo, len, 0);
++}
++
++void speex_echo_get_residual_mc(SpeexEchoState *st, spx_word32_t *residual_echo, int len, int chan)
++{
+    int i;
+    spx_word16_t leak2;
+    int N;
++   spx_word16_t *ly;
+ 
+    N = st->window_size;
++   if (chan < 0 || chan >= st->C)
++      chan = 0;
++   ly = st->last_y + chan*N;
+ 
+    /* Apply hanning window (should pre-compute it)*/
+    for (i=0;i<N;i++)
+-      st->y[i] = MULT16_16_Q15(st->window[i],st->last_y[i]);
++      st->y[i] = MULT16_16_Q15(st->window[i],ly[i]);
+ 
+    /* Compute power spectrum of the echo */
+    spx_fft(st->fft_table, st->y, st->Y);
+--- a/libspeexdsp/preprocess.c
++++ b/libspeexdsp/preprocess.c
+@@ -194,6 +194,7 @@
+    int    echo_suppress;
+    int    echo_suppress_active;
+    SpeexEchoState *echo_state;
++   int    echo_channel;   /* xiaoya fork: per-mic residual */
+ 
+    spx_word16_t	speech_prob;  /**< Probability last frame was speech */
+ 
+@@ -436,6 +437,7 @@
+    st->speech_prob_continue = SPEECH_PROB_CONTINUE_DEFAULT;
+ 
+    st->echo_state = NULL;
++   st->echo_channel = 0;
+ 
+    st->nbands = NB_BANDS;
+    M = st->nbands;
+@@ -713,6 +715,7 @@
+ #define NOISE_OVERCOMPENS 1.
+ 
+ void speex_echo_get_residual(SpeexEchoState *st, spx_word32_t *Yout, int len);
++void speex_echo_get_residual_mc(SpeexEchoState *st, spx_word32_t *Yout, int len, int chan);
+ 
+ EXPORT int speex_preprocess(SpeexPreprocessState *st, spx_int16_t *x, spx_int32_t *echo)
+ {
+@@ -743,7 +746,7 @@
+    /* Deal with residual echo if provided */
+    if (st->echo_state)
+    {
+-      speex_echo_get_residual(st->echo_state, st->residual_echo, N);
++      speex_echo_get_residual_mc(st->echo_state, st->residual_echo, N, st->echo_channel);
+ #ifndef FIXED_POINT
+       /* If there are NaNs or ridiculous values, it'll show up in the DC and we just reset everything to zero */
+       if (!(st->residual_echo[0] >=0 && st->residual_echo[0]<N*1e9f))
+@@ -1167,6 +1170,12 @@
+    case SPEEX_PREPROCESS_GET_ECHO_STATE:
+       (*(SpeexEchoState**)ptr) = (SpeexEchoState*)st->echo_state;
+       break;
++   case SPEEX_PREPROCESS_SET_ECHO_CHANNEL:
++      st->echo_channel = *(spx_int32_t*)ptr;
++      break;
++   case SPEEX_PREPROCESS_GET_ECHO_CHANNEL:
++      (*(spx_int32_t*)ptr) = st->echo_channel;
++      break;
+ #ifndef FIXED_POINT
+    case SPEEX_PREPROCESS_GET_AGC_LOUDNESS:
+       (*(spx_int32_t*)ptr) = pow(st->loudness, 1.0/LOUDNESS_EXP);

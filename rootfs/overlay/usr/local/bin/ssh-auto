@@ -1,0 +1,36 @@
+#!/bin/sh
+# ssh-auto (rootfs): dropbear, pubkey-only (password auth compiled
+# out, DROPBEAR_SVR_PASSWORD_AUTH=0). Host key persists on the NFS
+# rootfs in /etc/dropbear/ so known_hosts stays stable across
+# boots; falls back to /tmp if /etc is not writable.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+exec >>/tmp/ssh-auto.log 2>&1
+set +e
+echo "ssh-auto: start $(date)"
+i=0
+while [ $i -lt 60 ]; do
+    ip addr show wlan0 2>/dev/null | grep -q 'inet ' && break
+    sleep 1; i=$((i+1))
+done
+mkdir -p /root/.ssh; chmod 700 /root/.ssh
+# NFS export files are owned by the build host user (uid 1001);
+# dropbear refuses pubkey auth unless /root is owned by root
+# ("must be owned by user or root", seen on HW 2026-12-11).
+chown 0:0 /root /root/.ssh /root/.ssh/authorized_keys 2>/dev/null
+chmod 700 /root /root/.ssh; chmod 600 /root/.ssh/authorized_keys 2>/dev/null
+KEY=/etc/dropbear/hostkey_ed25519
+mkdir -p /etc/dropbear 2>/dev/null
+if [ ! -f "$KEY" ]; then
+    dropbearkey -t ed25519 -f "$KEY" 2>/dev/null || {
+        KEY=/tmp/dropbear/hostkey_ed25519
+        mkdir -p /tmp/dropbear
+        [ -f "$KEY" ] || dropbearkey -t ed25519 -f "$KEY"
+    }
+fi
+chmod 600 "$KEY" 2>/dev/null
+# NOTE: no -s flag: password auth is compiled out of this
+# dropbear build, so -s is an invalid option (seen on HW
+# 2026-12-11: dropbear exited, SSH refused after switch_root).
+dropbear -r "$KEY" -p 22
+echo "ssh-auto: dropbear started rc=$? key=$KEY"
+ip addr show wlan0 2>/dev/null | grep 'inet '

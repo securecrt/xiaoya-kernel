@@ -1,0 +1,69 @@
+#!/bin/sh
+# udhcpc default.script (rootfs): apply DHCP lease WITHOUT ever
+# flushing the interface address. The root filesystem is NFS over
+# wlan0: `ip addr flush` on deconfig (busybox udhcpc calls this
+# script with "deconfig" before discovering, and on lease loss)
+# would sever the NFS root instantly and hang the box. So:
+#   deconfig/leasefail/nak: log only, keep the current address.
+#     The kernel keeps using it; NFS (hard mount) rides out the
+#     outage and udhcpc keeps retrying in the background.
+#   bound/renew: add/replace the leased address (an old address
+#     is never deleted here, so an IP change adds a secondary
+#     address and existing NFS TCP keeps its source address),
+#     replace the default route, refresh resolv.conf only when
+#     the server actually sent DNS servers (never truncate it
+#     to empty - that broke DNS/NTP after switch_root, because
+#     the initramfs lease results do not carry into the rootfs).
+# Lease state is recorded in /run/dhcp-lease for `status`/debug;
+# DHCP option 42 servers, if any, land in /run/ntp-servers for
+# time-sync. Always exit 0: a script failure must not kill udhcpc.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+set +e
+LOG=/tmp/udhcpc.log
+log() { echo "udhcpc-script: $*" >>"$LOG" 2>/dev/null; }
+
+case "$1" in
+  deconfig)
+    log "deconfig $interface: keeping current address (NFS root lifeline)"
+    ip link set "$interface" up 2>/dev/null
+    ;;
+  bound|renew)
+    log "$1 $interface ip=$ip/$mask router=$router dns=$dns lease=${lease:-?}s server=${serverid:-?} ntpsrv=${ntpsrv:-}"
+    if [ -n "$ip" ] && [ -n "$mask" ]; then
+        ip addr replace "$ip/$mask" dev "$interface" 2>>"$LOG"
+        ip link set "$interface" up 2>/dev/null
+    fi
+    if [ -n "$router" ]; then
+        ip route replace default via "$router" dev "$interface" 2>>"$LOG"
+    fi
+    if [ -n "$dns" ]; then
+        tmp=/etc/resolv.conf.tmp.$$
+        : >"$tmp" 2>/dev/null
+        for d in $dns; do echo "nameserver $d" >>"$tmp"; done
+        mv "$tmp" /etc/resolv.conf 2>/dev/null || rm -f "$tmp"
+    fi
+    if [ -n "$ntpsrv" ]; then
+        echo "$ntpsrv" >/run/ntp-servers 2>/dev/null
+    fi
+    {
+        echo "event=$1"
+        echo "interface=$interface"
+        echo "ip=$ip"
+        echo "mask=$mask"
+        echo "router=$router"
+        echo "dns=$dns"
+        echo "lease=$lease"
+        echo "serverid=$serverid"
+        echo "ntpsrv=$ntpsrv"
+        echo "uptime=$(cut -d. -f1 /proc/uptime 2>/dev/null)"
+        echo "date=$(date 2>/dev/null)"
+    } >/run/dhcp-lease 2>/dev/null
+    ;;
+  leasefail|nak)
+    log "$1 $interface: keeping current address, udhcpc will retry"
+    ;;
+  *)
+    log "unknown event '$1' $interface (ignored)"
+    ;;
+esac
+exit 0

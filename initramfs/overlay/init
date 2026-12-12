@@ -1,0 +1,180 @@
+#!/bin/sh
+# 晓雅 Mini mainline Milestone-1 initramfs init.
+# RAM-boot only. HARD RULE: this init never writes NAND.
+# No ubiattach, no mount of any MTD/UBI device, no flash tools are
+# even present in the image. Read-only UBI attach is a manual step:
+# see /usr/local/bin/ubi-ro-attach (read its warnings first).
+
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export TERM=vt100
+export PS1='xiaoya-m1# '
+set +e  # PID 1 must never exit on a helper failure
+echo "[init] start"
+
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /dev/pts /dev/shm /tmp /run /mnt
+mount -t devpts devpts /dev/pts
+mount -t tmpfs  tmpfs  /dev/shm
+mount -t tmpfs  tmpfs  /tmp
+mount -t tmpfs  tmpfs  /run
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+
+echo "[init] mounts done"
+hostname xiaoya-m1
+dmesg -n 7 2>/dev/null
+
+echo
+echo "=============================================================="
+echo " 晓雅 Mini mainline M1 initramfs (RAM-boot, NAND untouched)"
+echo "=============================================================="
+echo "kernel : $(uname -a)"
+echo "cmdline: $(cat /proc/cmdline)"
+echo "mem    : $(grep MemTotal /proc/meminfo)"
+echo
+echo "--- /proc/mtd ---"
+cat /proc/mtd 2>/dev/null || echo "(no MTD - NAND driver/DT problem)"
+echo
+echo "--- SDIO (Wi-Fi chip ID: 0xa9a6=AP6212/BCM43438 0xa9bf=AP6255/BCM43455) ---"
+chip-id
+echo
+echo "--- loading modules (failures non-fatal) ---"
+for m in leds-is31fl32xx cap11xx brcmfmac hci_uart; do
+    echo "[init] modprobe $m"
+    if modprobe "$m" 2>/dev/null; then
+        echo "modprobe $m ok"
+    else
+        echo "modprobe $m FAILED (see dmesg)"
+    fi
+done
+echo
+echo "--- sound cards ---"
+cat /proc/asound/cards 2>/dev/null || echo "(no ALSA cards yet)"
+echo
+echo "--- wifi auto-connect (background, log /tmp/wifi-auto.log) ---"
+echo "[init] starting wifi-auto + ssh-auto (background)"
+wifi-auto >/dev/null 2>&1 &
+ssh-auto >/dev/null 2>&1 &
+# audio routing muxes (card probes async; wait for it, then set).
+# Isolated background subshell: any failure here must not kill init.
+( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; audio-route || true ) >/tmp/audio-route.log 2>&1 &
+
+
+# --- UBI rootfs (only when cmdline has xiaoya_root=ubi) ---
+# Flashed boot+system mode: attach system MTD, mount UBIFS
+# rootfs volume, switch_root. Without the flag this never
+# touches NAND (RAM/NFS boot stays read-only on system).
+for tok in $(cat /proc/cmdline 2>/dev/null); do
+    if [ "$tok" = "xiaoya_root=ubi" ]; then
+        echo "[init] UBI rootfs mode"
+        mtd=$(grep -l '"system"' /sys/class/mtd/mtd*/name 2>/dev/null | head -n1)
+        mtdnum=$(echo "$mtd" | sed 's|.*/mtd\([0-9]*\)/name|\1|')
+        mkdir -p /mnt/rootfs
+        if [ -n "$mtdnum" ] && ubiattach -m "$mtdnum" -d 0 2>/dev/null \
+           && mount -t ubifs ubi0:rootfs /mnt/rootfs 2>/dev/null \
+           && [ -x /mnt/rootfs/sbin/init ]; then
+            echo "[init] UBIFS rootfs mounted, switch_root"
+            killall dropbear 2>/dev/null
+            for d in proc sys dev run; do
+                mkdir -p "/mnt/rootfs/$d" 2>/dev/null
+                mount --move "/$d" "/mnt/rootfs/$d" 2>/dev/null
+            done
+            sync
+            trap - INT
+            exec switch_root /mnt/rootfs /sbin/init
+            echo "[init] switch_root FAILED, falling back"
+            mount -t proc proc /proc 2>/dev/null
+            mount -t sysfs sysfs /sys 2>/dev/null
+            mount -t devtmpfs devtmpfs /dev 2>/dev/null
+        else
+            echo "[init] UBI rootfs mount failed, falling back to NFS/shell"
+        fi
+    fi
+done
+
+# --- NFS (disabled by default; see /etc/nfs.conf.example) ---
+# Two modes:
+#   data (default): nfs-auto in the background like wifi/ssh; with no
+#     /etc/nfs.conf and no nfsroot= cmdline it no-ops immediately.
+#   rootfs (NFS_ROOTFS=1 in /etc/nfs.conf, or nfsrootfs=1 on the
+#     cmdline): switch_root must exec from PID 1, so it cannot be
+#     backgrounded. Init runs nfs-auto in the FOREGROUND here - it is
+#     internally bounded (wait-IP + retries x per-attempt watchdog,
+#     see nfs-auto) - then switch_roots if the mount succeeded and
+#     $NFS_MOUNT/sbin/init is executable. ANY failure falls through
+#     to the normal serial shell below; boot never hangs on NFS.
+# The conf is grep-parsed, never sourced: a syntax error in a sourced
+# file can kill a non-interactive shell, and PID 1 must not die.
+# Test hooks (unset in production): NFS_CONF, NFS_CMDLINE_FILE,
+# NFS_STATUS_FILE override paths for build-host mock tests.
+NFS_CONF="${NFS_CONF:-/etc/nfs.conf}"
+NFS_CMDLINE_FILE="${NFS_CMDLINE_FILE:-/proc/cmdline}"
+NFS_STATUS_FILE="${NFS_STATUS_FILE:-/tmp/nfs-auto.status}"
+nfs_rootfs=0
+if [ -f "$NFS_CONF" ] && grep -qE '^[[:space:]]*NFS_ROOTFS=1[[:space:]]*(#.*)?$' "$NFS_CONF" 2>/dev/null; then
+    nfs_rootfs=1
+fi
+for tok in $(cat "$NFS_CMDLINE_FILE" 2>/dev/null); do
+    case "$tok" in
+        nfsrootfs=1|nfs_rootfs=1) nfs_rootfs=1 ;;
+        nfsrootfs=0|nfs_rootfs=0) nfs_rootfs=0 ;;
+    esac
+done
+if [ "$nfs_rootfs" = "1" ]; then
+    echo "[init] NFS rootfs mode: running nfs-auto in foreground (bounded, log /tmp/nfs-auto.log)"
+    nfs-auto
+    nfs_state="$(sed -n 's/^state=//p' "$NFS_STATUS_FILE" 2>/dev/null)"
+    nfs_mnt="$(sed -n 's/^mount=//p' "$NFS_STATUS_FILE" 2>/dev/null)"
+    # Pre-validate everything busybox switch_root itself checks
+    # (PID 1 - true here, NEW_ROOT is a real mountpoint, new init
+    # executable): once exec'd, switch_root failures exit as PID 1
+    # (= panic), there is no returning to this script. The fallback
+    # below only covers exec itself failing.
+    if [ "$nfs_state" = "mounted" ] && [ -n "$nfs_mnt" ] && [ -x "$nfs_mnt/sbin/init" ] && grep -q " $nfs_mnt " "${NFS_PROC_MOUNTS:-/proc/mounts}" 2>/dev/null && command -v switch_root >/dev/null 2>&1; then
+        echo "[init] NFS rootfs ready at $nfs_mnt, switch_root to /sbin/init"
+        # Dropbear would hold port 22 against the new rootfs's sshd;
+        # kill it. Do NOT kill wpa_supplicant: Wi-Fi association is
+        # the NFS root's lifeline until the new rootfs takes over
+        # Wi-Fi itself (same SSID, DHCP-reserved IP recommended).
+        killall dropbear 2>/dev/null
+        # Best-effort move of API mounts; the new init must mount
+        # whatever did not move. Failures here are non-fatal.
+        for d in proc sys dev run; do
+            mkdir -p "$nfs_mnt/$d" 2>/dev/null
+            mount --move "/$d" "$nfs_mnt/$d" 2>/dev/null
+        done
+        sync
+        trap - INT
+        exec switch_root "$nfs_mnt" /sbin/init
+        # Only reached if exec itself failed (switch_root's own
+        # failures exit as PID 1 - see pre-validation above):
+        # restore what we can, fall through to the serial shell.
+        echo "[init] switch_root FAILED, falling back to initramfs shell"
+        mount -t proc proc /proc 2>/dev/null
+        mount -t sysfs sysfs /sys 2>/dev/null
+        mount -t devtmpfs devtmpfs /dev 2>/dev/null
+    else
+        echo "[init] NFS rootfs not ready (state=${nfs_state:-none} mount=${nfs_mnt:-none}), falling back to initramfs shell"
+    fi
+    # One background retry as a plain data mount, so a late server
+    # still shows up at $NFS_MOUNT for debugging from the shell.
+    nfs-auto >/dev/null 2>&1 &
+else
+    echo "[init] starting nfs-auto (background, log /tmp/nfs-auto.log)"
+    nfs-auto >/dev/null 2>&1 &
+fi
+echo "[init] helpers started, spawning shell"
+echo "Helpers: chip-id | mtd-info | ubi-ro-attach | wifi-up | wifi-scan | amp-test | mic-test | nfs-auto | self-flash | reboot"
+echo "NAND: only recovery (mtd3) writable, via self-flash helper."
+echo
+
+# Respawn a root shell on the serial console forever. Ctrl-C in the
+# shell must not kill init (PID 1 exiting = kernel panic).
+trap '' INT
+while true; do
+    setsid sh -c 'exec sh </dev/console >/dev/console 2>&1'
+    echo "shell exited, respawning in 1s..."
+    sleep 1
+done

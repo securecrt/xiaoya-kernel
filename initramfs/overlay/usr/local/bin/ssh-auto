@@ -1,0 +1,15 @@
+#!/bin/sh
+# ssh-auto: dropbear after wifi-auto brings wlan0 up.
+exec >>/tmp/ssh-auto.log 2>&1
+echo "ssh-auto: start $(date)"
+i=0
+while [ $i -lt 60 ]; do
+    ip addr show wlan0 2>/dev/null | grep -q "inet " && break
+    sleep 1; i=$((i+1))
+done
+mkdir -p /tmp/dropbear /root/.ssh
+chmod 700 /root/.ssh
+[ -f /tmp/dropbear/hostkey ] || dropbearkey -t ed25519 -f /tmp/dropbear/hostkey
+dropbear -r /tmp/dropbear/hostkey -p 22
+echo "ssh-auto: dropbear started rc=$?"
+ip addr show wlan0

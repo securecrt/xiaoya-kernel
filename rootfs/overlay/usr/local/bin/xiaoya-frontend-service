@@ -1,0 +1,83 @@
+#!/bin/sh
+# xiaoya-frontend-service: supervisor for xiaoya-frontend (microWakeWord wake
+# daemon, single wake word; see MWW-INTEGRATION.md).
+# Started at boot by /sbin/init in a background subshell; every
+# failure here is isolated from init, SSH and the serial shell.
+#   xiaoya-frontend-service start|stop|restart|status|log [lines]
+# Env overrides:
+#   FRONTEND_ARGS   extra xiaoya-frontend args, e.g. "--mww-cutoff 0.9"
+#   FRONTEND_STATS  stats interval seconds (default 10)
+# While running it owns hw:0,3 (same PCM as mic-vad): start
+# stops mic-vad-service first, stop hands capture back to it.
+# If xiaoya-frontend crash-loops (5 rapid exits), the supervisor
+# falls back to mic-vad-service so capture/VAD/LED survive.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PIDFILE=/run/xiaoya-frontend.pid
+ENABLED=/run/xiaoya-frontend.enabled
+LOG=/tmp/xiaoya-frontend.log
+STATS=${FRONTEND_STATS:-10}
+
+sup_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" 2>/dev/null; }
+alive() { p=$(sup_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+case "${1:-status}" in
+  start)
+    if alive; then echo "frontend: already running (supervisor $(sup_pid))"; exit 0; fi
+    if [ ! -x /usr/local/bin/xiaoya-frontend ]; then
+      echo "frontend: /usr/local/bin/xiaoya-frontend missing, leaving mic-vad in charge"
+      exit 1
+    fi
+    mic-vad-service stop >/dev/null 2>&1
+    audio-route
+    : > "$ENABLED"
+    setsid sh -c '
+      fails=0
+      while [ -f /run/xiaoya-frontend.enabled ]; do
+        echo "[xiaoya-frontend-service] starting xiaoya-frontend $(date 2>/dev/null)"
+        t0=$(date +%s)
+        xiaoya-frontend --stats-sec "$1" $2
+        rc=$?
+        t1=$(date +%s)
+        echo "[xiaoya-frontend-service] xiaoya-frontend exited rc=$rc after $((t1-t0))s"
+        if [ $((t1-t0)) -lt 10 ]; then fails=$((fails+1)); else fails=0; fi
+        if [ "$fails" -ge 5 ]; then
+          echo "[xiaoya-frontend-service] crash loop, falling back to mic-vad-service"
+          rm -f /run/xiaoya-frontend.enabled /run/xiaoya-frontend.pid
+          mic-vad-service start
+          exit 0
+        fi
+        sleep 2
+      done
+      echo "[xiaoya-frontend-service] supervisor stopped"
+    ' sh "$STATS" "$FRONTEND_ARGS" </dev/null >>"$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "frontend: started supervisor=$! log=$LOG"
+    ;;
+  stop)
+    rm -f "$ENABLED"
+    killall xiaoya-frontend 2>/dev/null
+    p=$(sup_pid); [ -n "$p" ] && kill "$p" 2>/dev/null
+    sleep 1
+    killall -9 xiaoya-frontend 2>/dev/null
+    rm -f "$PIDFILE"
+    led all 12 >/dev/null 2>&1
+    echo "frontend: stopped, LED restored to 12, handing capture to mic-vad"
+    mic-vad-service start
+    ;;
+  restart)
+    # stop would restart mic-vad; start stops it again - fine
+    "$0" stop; sleep 1; "$0" start ;;
+  status)
+    if alive; then echo "frontend: supervisor pid=$(sup_pid)"; else echo "frontend: not running"; fi
+    for p in $(pidof xiaoya-frontend 2>/dev/null); do
+      echo "frontend: daemon pid=$p $(grep -E '^(VmRSS|VmSize):' /proc/$p/status 2>/dev/null | tr '\n' ' ')"
+      awk '{printf "wake: cpu_ticks utime=%s stime=%s starttime=%s\n", $14, $15, $22}' /proc/$p/stat 2>/dev/null
+    done
+    led get 2>/dev/null | head -1
+    echo "--- last log lines ($LOG) ---"
+    tail -n 15 "$LOG" 2>/dev/null || echo "(no log yet)"
+    ;;
+  log)
+    tail -n "${2:-40}" "$LOG" 2>/dev/null || echo "(no log yet)" ;;
+  *) echo "usage: xiaoya-frontend-service start|stop|restart|status|log [lines]" >&2; exit 2 ;;
+esac

@@ -1,0 +1,33 @@
+#!/bin/sh
+# AD82584F playback test: routing, controls, 440Hz sine 2s.
+# POST-INVERT KERNEL ONLY (verified on hardware 2026-12-11): requires
+# the ad82584f invert=1 kernel, where larger ALSA value = louder,
+# 0 = mute, 120 ~ -55.5dB (almost inaudible start), 170 normal,
+# 220 stock max. Do NOT run on the old invert=0 kernel (there
+# 0 = full gain and 255 = mute); first confirm amixer reads
+# Master 228 / Ch1/Ch2 231 after boot, then run this at 120.
+# Sine is -30dB (amp ~1036, pre-generated /usr/local/share/sine440.wav).
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+echo "== routing FRDDR_C -> TDMOUT_C IN 2 =="
+audio-route
+amixer -c 0 sget 'FRDDR_C SINK SEL' | grep Item0
+amixer -c 0 sget 'TDMOUT_C SRC SEL' | grep Item0
+echo "== controls =="
+amixer -c 0 scontrols | grep AD82584F
+amixer -c 0 sget 'AD82584F Master'
+OLDVOL=$(amixer -c 0 sget 'AD82584F Master' | grep -oE 'Mono: [0-9]+' | grep -oE '[0-9]+' | head -1)
+echo "== volume $OLDVOL -> 120 (stock-scale low start) =="
+amixer -c 0 sset 'AD82584F Master' 120 >/dev/null
+echo "== sine 440Hz 2s -30dB on hw:0,2 =="
+aplay -D hw:0,2 /usr/local/share/sine440.wav
+rc=$?
+# Restore only a stock-scale value; never restore >220 (228 is the
+# loud init value, 255 would be +12dB full gain post-invert).
+if [ -n "$OLDVOL" ] && [ "$OLDVOL" -le 220 ]; then
+  amixer -c 0 sset 'AD82584F Master' "$OLDVOL" >/dev/null
+  echo "== volume restored to $OLDVOL =="
+else
+  amixer -c 0 sset 'AD82584F Master' 0 >/dev/null
+  echo "== previous volume $OLDVOL outside stock scale; muted (0) instead =="
+fi
+echo "done rc=$rc"

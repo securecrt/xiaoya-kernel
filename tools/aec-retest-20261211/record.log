@@ -1,0 +1,135 @@
+=== record start Fri Dec 11 08:56:58 PST 2026 ===
+material copied
+--- stop ai/wake/mic-vad ---
+ai: stopped
+wake: stopped, LED restored to 12, handing capture to mic-vad
+mic-vad: started supervisor=6185 log=/tmp/mic-vad.log
+mic-vad: stopped, LED restored to 12
+volume: AD82584F Master = 170/255
+Linux xiaoya 7.3.8 #19 SMP PREEMPT Fri Dec 11 07:55:03 PST 2026 aarch64 GNU/Linux
+--- hw params probe ---
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+Recording WAVE '/tmp/aecr/probe.wav' : Signed 32 bit Little Endian, Rate 48000 Hz, Stereo
+HW Params of device "hw:0,4":
+--------------------
+ACCESS:  MMAP_INTERLEAVED RW_INTERLEAVED
+FORMAT:  S8 S16_LE S24_LE S32_LE IEC958_SUBFRAME_LE
+SUBFORMAT:  STD
+SAMPLE_BITS: [8 32]
+FRAME_BITS: [8 64]
+CHANNELS: [1 2]
+RATE: [5515 768000]
+PERIOD_TIME: (1 95065821)
+PERIOD_SIZE: [1 524288]
+PERIOD_BYTES: [8 4194304]
+PERIODS: [2 1048576]
+BUFFER_TIME: (2 190131641)
+BUFFER_SIZE: [2 1048576]
+BUFFER_BYTES: [8 1048576]
+TICK_TIME: ALL
+--------------------
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+Recording WAVE '/tmp/aecr/probe2.wav' : Signed 32 bit Little Endian, Rate 16000 Hz, Channels 4
+HW Params of device "hw:0,3":
+--------------------
+ACCESS:  MMAP_INTERLEAVED RW_INTERLEAVED
+FORMAT:  S16_LE S24_LE S32_LE
+SUBFORMAT:  STD
+SAMPLE_BITS: [16 32]
+FRAME_BITS: [16 128]
+CHANNELS: [1 4]
+RATE: [5515 48000]
+PERIOD_TIME: (20 47532911)
+PERIOD_SIZE: [1 262144]
+PERIOD_BYTES: [8 4194304]
+PERIODS: [2 524288]
+BUFFER_TIME: (41 95065821)
+BUFFER_SIZE: [2 524288]
+BUFFER_BYTES: [8 1048576]
+TICK_TIME: ALL
+--------------------
+-rw-r--r--    1 root     root        768044 Dec 11 08:57 /tmp/aecr/probe-ref.wav
+REF_FMT=S32_LE
+--- capture silence170 Master=170 file=none dur=12s 08:57:11 ---
+volume: AD82584F Master = 170/255
+mic_rc=0 ref_rc=0
+-rw-r--r--    1 root     root       3072044 Dec 11 08:57 mic-silence170.wav
+-rw-r--r--    1 root     root       4608044 Dec 11 08:57 ref-silence170.wav
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-silence170.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-silence170.wav': No such file or directory
+--- capture music200 Master=200 file=music-loop48.raw dur=20s 08:57:27 ---
+volume: AD82584F Master = 200/255
+mic_rc=0 ref_rc=0
+-rw-r--r--    1 root     root       5120044 Dec 11 08:57 mic-music200.wav
+-rw-r--r--    1 root     root       7680044 Dec 11 08:57 ref-music200.wav
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-music200.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-music200.wav': No such file or directory
+--- capture speech200 Master=200 file=speech48.raw dur=20s 08:57:51 ---
+volume: AD82584F Master = 200/255
+mic_rc=0 ref_rc=0
+-rw-r--r--    1 root     root       5120044 Dec 11 08:58 mic-speech200.wav
+-rw-r--r--    1 root     root       7680044 Dec 11 08:58 ref-speech200.wav
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-speech200.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-speech200.wav': No such file or directory
+--- capture music210 Master=210 file=music-loop48.raw dur=20s 08:58:15 ---
+volume: AD82584F Master = 210/255
+mic_rc=1 ref_rc=1
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-music210.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-music210.wav': No such file or directory
+--- capture speech210 Master=210 file=speech48.raw dur=20s 08:58:20 ---
+volume: AD82584F Master = 210/255
+mic_rc=1 ref_rc=1
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-speech210.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-speech210.wav': No such file or directory
+--- capture music220 Master=220 file=music-loop48.raw dur=20s 08:58:26 ---
+volume: AD82584F Master = 220/255
+mic_rc=1 ref_rc=1
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-music220.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-music220.wav': No such file or directory
+--- capture speech220 Master=220 file=speech48.raw dur=20s 08:58:31 ---
+volume: AD82584F Master = 220/255
+mic_rc=0 ref_rc=0
+-rw-r--r--    1 root     root       5120044 Dec 11 08:58 mic-speech220.wav
+-rw-r--r--    1 root     root       7680044 Dec 11 08:58 ref-speech220.wav
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/mic-speech220.wav': No such file or directory
+ls: cannot access '/home/muse/workspace/xiaoya-kernel/aec-retest-20261211/raw/ref-speech220.wav': No such file or directory
+=== captures done Fri Dec 11 08:58:55 PST 2026 ===
+=== RESTORE Fri Dec 11 08:58:55 PST 2026 ===
+volume: AD82584F Master = 170/255
+wake: already running (supervisor 6627)
+ai: started supervisor=6674 log=/tmp/xiaoya-ai.log
+volume: AD82584F Master = 170/255
+wake: not running
+led: ring channels=36 avg=49 max=180
+ai: supervisor pid=6674
+ai: daemon pid=6682 VmSize:	 1232272 kB VmRSS:	    8144 kB 
+=== restore done Fri Dec 11 08:59:04 PST 2026 ===
+=== record v2 start Fri Dec 11 08:59:54 PST 2026 ===
+material music-loop48.raw local=4608000 remote=4608000
+material speech48.raw local=4608000 remote=4608000
+--- stop ai/wake/mic-vad ---
+ai: stopped
+wake: stopped, LED restored to 12, handing capture to mic-vad
+mic-vad: started supervisor=7355 log=/tmp/mic-vad.log
+mic-vad: stopped, LED restored to 12
+volume: AD82584F Master = 170/255
+--- capture silence170 Master=170 file=none dur=12s 09:00:08 ---
+volume: AD82584F Master = 170/255
+mic_rc=0 ref_rc=0
+-rw-r--r--    1 root     root       3072044 Dec 11 09:00 mic-silence170.wav
+-rw-r--r--    1 root     root       4608044 Dec 11 09:00 ref-silence170.wav
+fetched mic-silence170.wav size=3072044 expected=3072044
+fetched ref-silence170.wav size=4608044 expected=4608044
+ABORT interference: wake/mic-vad/ai running pids=7444
+=== RESTORE Fri Dec 11 09:00:27 PST 2026 ===
+volume: AD82584F Master = 170/255
+wake: already running (supervisor 7440)
+ai: started supervisor=7483 log=/tmp/xiaoya-ai.log
+volume: AD82584F Master = 170/255
+wake: supervisor pid=7440
+wake: daemon pid=7444 VmSize:	   63692 kB VmRSS:	   52656 kB 
+ai: supervisor pid=7483
+ai: daemon pid=7487 VmSize:	 1232272 kB VmRSS:	    8712 kB 
+=== restore done Fri Dec 11 09:00:36 PST 2026 ===

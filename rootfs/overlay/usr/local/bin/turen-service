@@ -1,0 +1,85 @@
+#!/bin/sh
+# turen-service: supervisor for the stock turenproc backport
+# (stock algorithm libs + HAL shim, isolated in
+# /usr/local/lib/turen-backport; see BACKPORT-TUREN.md).
+#   turen-service start|stop|restart|status|log [lines]
+# Mutually exclusive mic ownership with xiaoya-frontend:
+# start stops xiaoya-frontend-service (and the mic-vad it hands
+# capture to); xiaoya-frontend-service start stops this first.
+# Crash loop (5 rapid exits) falls back to xiaoya-frontend so
+# wake capture survives. Wake events: 127.0.0.1:30200,
+# processed mono BF.out tap: 127.0.0.1:30003.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+BASE=/usr/local/lib/turen-backport
+PIDFILE=/run/turen.pid
+ENABLED=/run/turen.enabled
+LOG=/tmp/turen.log
+
+sup_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" 2>/dev/null; }
+alive() { p=$(sup_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+case "${1:-status}" in
+  start)
+    if alive; then echo "turen: already running (supervisor $(sup_pid))"; exit 0; fi
+    if [ ! -x "$BASE/turenproc" ]; then
+      echo "turen: $BASE/turenproc missing, leaving frontend in charge"
+      exit 1
+    fi
+    xiaoya-frontend-service stop >/dev/null 2>&1
+    mic-vad-service stop >/dev/null 2>&1
+    audio-route
+    # R2Server binds 127.0.0.1 only; mainline init never brings lo up
+    ip link set lo up 2>/dev/null
+    ip addr show lo 2>/dev/null | grep -q "127.0.0.1" || ip addr add 127.0.0.1/8 dev lo 2>/dev/null
+    : > "$ENABLED"
+    setsid sh -c '
+      fails=0
+      cd /usr/local/lib/turen-backport || exit 1
+      while [ -f /run/turen.enabled ]; do
+        echo "[turen-service] starting turenproc $(date 2>/dev/null)"
+        t0=$(date +%s)
+        # Filter stock speech-not-ready spam (105k lines/42MB in
+        # tmpfs starved RAM and stalled NFS root); keep the rest.
+        # rc becomes awk, crash-loop timing below is duration-based.
+        LD_LIBRARY_PATH=/usr/local/lib/turen-backport \
+          ./turenproc "port=30000" "device-name=xyxy" "workdir=/usr/local/lib/turen-backport/workdir_asr_cn" 2>&1 | awk "!/speech|LocalStart|startVoice/ {print; fflush()}"
+        rc=$?
+        t1=$(date +%s)
+        echo "[turen-service] turenproc exited rc=$rc after $((t1-t0))s"
+        if [ $((t1-t0)) -lt 10 ]; then fails=$((fails+1)); else fails=0; fi
+        if [ "$fails" -ge 5 ]; then
+          echo "[turen-service] crash loop, falling back to xiaoya-frontend-service"
+          rm -f /run/turen.enabled /run/turen.pid
+          xiaoya-frontend-service start
+          exit 0
+        fi
+        sleep 2
+      done
+      echo "[turen-service] supervisor stopped"
+    ' sh </dev/null >>"$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "turen: started supervisor=$! log=$LOG"
+    ;;
+  stop)
+    rm -f "$ENABLED"
+    killall turenproc 2>/dev/null
+    p=$(sup_pid); [ -n "$p" ] && kill "$p" 2>/dev/null
+    sleep 1
+    killall -9 turenproc 2>/dev/null
+    rm -f "$PIDFILE"
+    echo "turen: stopped (mic free; xiaoya-frontend-service start to take over)"
+    ;;
+  restart) "$0" stop; sleep 1; "$0" start ;;
+  status)
+    if alive; then echo "turen: supervisor pid=$(sup_pid)"; else echo "turen: not running"; fi
+    for p in $(pidof turenproc 2>/dev/null); do
+      echo "turen: daemon pid=$p $(grep -E '^(VmRSS|VmSize|Threads):' /proc/$p/status 2>/dev/null | tr '\n' ' ')"
+      awk '{printf "turen: cpu_ticks utime=%s stime=%s starttime=%s\n", $14, $15, $22}' /proc/$p/stat 2>/dev/null
+    done
+    netstat -tln 2>/dev/null | grep -E ':(30003|30017|30200|30300) ' || echo "turen: no 30003/30200 listeners"
+    echo "--- last log lines ($LOG) ---"
+    tail -n 15 "$LOG" 2>/dev/null || echo "(no log yet)"
+    ;;
+  log) tail -n "${2:-40}" "$LOG" 2>/dev/null || echo "(no log yet)" ;;
+  *) echo "usage: turen-service start|stop|restart|status|log [lines]" >&2; exit 2 ;;
+esac

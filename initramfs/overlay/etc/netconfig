@@ -1,0 +1,6 @@
+# TI-RPC netconfig: busybox mount -t nfs (libtirpc) needs this,
+# otherwise RPC: Unknown protocol. Verified on HW 2026-12-10.
+udp        tpi_clts      v     inet     udp     -       -
+tcp        tpi_cots_ord  v     inet     tcp     -       -
+udp6       tpi_clts      v     inet6    udp     -       -
+tcp6       tpi_cots_ord  v     inet6    tcp     -       -

@@ -1,0 +1,207 @@
+--- a/drivers/mtd/nand/raw/meson_nand.c
++++ b/drivers/mtd/nand/raw/meson_nand.c
+@@ -260,6 +260,15 @@
+ 	return container_of(nand, struct meson_nfc_nand_chip, nand);
+ }
+ 
++/* One 8-byte info entry per ECC step, no leading entries
++ * (stock amlnf driver, reverse-engineered 2026-12-10:
++ * info_buf is exactly steps * 8 bytes and ECC_COMPLETE is
++ * polled in the last entry). */
++static int meson_nfc_info_len(struct nand_chip *nand)
++{
++	return nand->ecc.steps * PER_INFO_BYTE;
++}
++
+ static void meson_nfc_select_chip(struct nand_chip *nand, int chip)
+ {
+ 	struct meson_nfc_nand_chip *meson_chip = to_meson_nand(nand);
+@@ -284,6 +293,8 @@
+ 		nfc->clk_rate = meson_chip->clk_rate;
+ 	}
+ 	if (nfc->bus_timing != meson_chip->bus_timing) {
++		/* CFG carries timing bits only (stock driver writes
++		 * (CFG & ~0xfff) | timing; no OOB-mode bits). */
+ 		value = (NFC_CLK_CYCLE - 1) | (meson_chip->bus_timing << 5);
+ 		writel(value, nfc->reg_base + NFC_REG_CFG);
+ 		writel((1 << 31), nfc->reg_base + NFC_REG_CMD);
+@@ -321,6 +332,12 @@
+ 	int scrambler;
+ 	u32 cmd;
+ 
++	/* Stock amlnf (reverse-engineered, nand-re.md): normal
++	 * pages have scrambler OFF - CMD bit19 clear, no seed
++	 * command (read CMD 0x224004). Seed mode (boot/short
++	 * pages, scrambling MLC) sends the seed AND sets bit19.
++	 * Setting bit19 on normal pages makes every ECC step
++	 * uncorrectable (err=63) while raw reads stay correct. */
+ 	if (nand->options & NAND_NEED_SCRAMBLING)
+ 		scrambler = NFC_CMD_SCRAMBLER_ENABLE;
+ 	else
+@@ -328,7 +345,7 @@
+ 
+ 	if (raw) {
+ 		len = mtd->writesize + mtd->oobsize;
+-		cmd = len | scrambler | DMA_DIR(dir);
++		cmd = len | DMA_DIR(dir);
+ 	} else if (meson_nfc_is_boot_page(nand, page)) {
+ 		pagesize = NFC_SHORT_MODE_ECC_SZ >> 3;
+ 		pages = mtd->writesize / 512;
+@@ -337,14 +354,16 @@
+ 		cmd = CMDRWGEN(DMA_DIR(dir), scrambler, NFC_ECC_BCH8_1K,
+ 			       NFC_CMD_SHORTMODE_ENABLE, pagesize, pages);
+ 	} else {
+-		pagesize = nand->ecc.size >> 3;
++		/* Stock normal-mode CMD has pagesize field 0
++		 * (only boot/short mode fills it). */
++		pagesize = 0;
+ 		pages = len / nand->ecc.size;
+ 
+ 		cmd = CMDRWGEN(DMA_DIR(dir), scrambler, meson_chip->bch_mode,
+ 			       NFC_CMD_SHORTMODE_DISABLE, pagesize, pages);
+ 	}
+ 
+-	if (scrambler == NFC_CMD_SCRAMBLER_ENABLE)
++	if (nand->options & NAND_NEED_SCRAMBLING)
+ 		meson_nfc_cmd_seed(nfc, page);
+ 
+ 	writel(cmd, nfc->reg_base + NFC_REG_CMD);
+@@ -537,6 +556,7 @@
+ 	__le64 *info;
+ 	int i, count;
+ 
++
+ 	for (i = 0, count = 0; i < nand->ecc.steps; i++, count += (2 + nand->ecc.bytes)) {
+ 		info = &meson_chip->info_buf[i];
+ 		*info |= oob_buf[count];
+@@ -550,6 +570,7 @@
+ 	__le64 *info;
+ 	int i, count;
+ 
++
+ 	for (i = 0, count = 0; i < nand->ecc.steps; i++, count += (2 + nand->ecc.bytes)) {
+ 		info = &meson_chip->info_buf[i];
+ 		oob_buf[count] = *info;
+@@ -757,7 +778,7 @@
+ 	meson_nfc_select_chip(nand, nand->cur_cs);
+ 
+ 	data_len =  mtd->writesize + mtd->oobsize;
+-	info_len = nand->ecc.steps * PER_INFO_BYTE;
++	info_len = meson_nfc_info_len(nand);
+ 
+ 	ret = meson_nfc_rw_cmd_prepare_and_execute(nand, page, DIRWRITE);
+ 	if (ret)
+@@ -798,30 +819,51 @@
+ 	u8 *oob_buf = nand->oob_poi;
+ 
+ 	memcpy(meson_chip->data_buf, buf, mtd->writesize);
+-	memset(meson_chip->info_buf, 0, nand->ecc.steps * PER_INFO_BYTE);
++	memset(meson_chip->info_buf, 0, meson_nfc_info_len(nand));
+ 	meson_nfc_set_user_byte(nand, oob_buf);
+ 
+ 	return meson_nfc_write_page_sub(nand, page, 0);
+ }
+ 
+-static void meson_nfc_check_ecc_pages_valid(struct meson_nfc *nfc,
+-					    struct nand_chip *nand, int raw)
++static int meson_nfc_check_ecc_pages_valid(struct meson_nfc *nfc,
++					   struct nand_chip *nand, int raw)
+ {
+ 	struct meson_nfc_nand_chip *meson_chip = to_meson_nand(nand);
+ 	__le64 *info;
+ 	u32 neccpages;
+-	int ret;
++	int ret, i;
+ 
+-	neccpages = raw ? 1 : nand->ecc.steps;
++	neccpages = raw ? 1 :
++			nand->ecc.steps;
+ 	info = &meson_chip->info_buf[neccpages - 1];
+-	do {
++	/* Bounded poll: the unbounded loop hung the whole boot in
++	 * the bad-block scan on HW 2026-12-10 when the polled entry
++	 * never got ECC_COMPLETE. On timeout, dump every info entry
++	 * and let ecc_correct() judge the data instead of hanging. */
++	for (i = 0; i < 10000; i++) {
+ 		usleep_range(10, 15);
+ 		/* info is updated by nfc dma engine*/
+ 		smp_rmb();
+ 		dma_sync_single_for_cpu(nfc->dev, nfc->iaddr, nfc->info_bytes,
+ 					DMA_FROM_DEVICE);
+ 		ret = *info & ECC_COMPLETE;
+-	} while (!ret);
++		if (ret)
++			return 0;
++	}
++	{
++		static int meson_ecc_timeout_dbg;
++
++		if (meson_ecc_timeout_dbg < 16) {
++			meson_ecc_timeout_dbg++;
++			pr_warn("meson-nand: ECC_COMPLETE timeout raw=%d entries=%u info=%016llx %016llx %016llx %016llx\n",
++				raw, neccpages,
++				(unsigned long long)meson_chip->info_buf[0],
++				neccpages > 1 ? (unsigned long long)meson_chip->info_buf[1] : 0ULL,
++				neccpages > 2 ? (unsigned long long)meson_chip->info_buf[2] : 0ULL,
++				neccpages > 3 ? (unsigned long long)meson_chip->info_buf[3] : 0ULL);
++		}
++	}
++	return -ETIMEDOUT;
+ }
+ 
+ static int meson_nfc_read_page_sub(struct nand_chip *nand,
+@@ -836,7 +878,7 @@
+ 	meson_nfc_select_chip(nand, nand->cur_cs);
+ 
+ 	data_len =  mtd->writesize + mtd->oobsize;
+-	info_len = nand->ecc.steps * PER_INFO_BYTE;
++	info_len = meson_nfc_info_len(nand);
+ 
+ 	ret = meson_nfc_rw_cmd_prepare_and_execute(nand, page, DIRREAD);
+ 	if (ret)
+@@ -848,10 +890,15 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Zero the info buffer so a stale ECC_COMPLETE from the
++	 * previous page cannot mask a missing completion. */
++	memset(meson_chip->info_buf, 0, info_len);
+ 	meson_nfc_cmd_access(nand, raw, DIRREAD, page);
+ 
+ 	ret = meson_nfc_wait_dma_finish(nfc);
+-	meson_nfc_check_ecc_pages_valid(nfc, nand, raw);
++	if (!ret && meson_nfc_check_ecc_pages_valid(nfc, nand, raw))
++		dev_warn(nfc->dev, "ECC completion timeout page=%d raw=%d, proceeding\n",
++			 page, raw);
+ 
+ 	meson_nfc_dma_buffer_release(nand, data_len, info_len, DMA_FROM_DEVICE);
+ 
+@@ -888,6 +935,7 @@
+ 	if (ret)
+ 		return ret;
+ 
++	memset(oob_buf, 0xff, mtd->oobsize);
+ 	meson_nfc_get_user_byte(nand, oob_buf);
+ 	ret = meson_nfc_ecc_correct(nand, &bitflips, &correct_bitmap);
+ 	if (ret == ECC_CHECK_RETURN_FF) {
+@@ -1228,7 +1276,8 @@
+ 	nsectors = mtd->writesize / nand->ecc.size;
+ 
+ 	page_bytes =  mtd->writesize + mtd->oobsize;
+-	info_bytes = nsectors * PER_INFO_BYTE;
++	info_bytes = nsectors *
++		     PER_INFO_BYTE;
+ 
+ 	meson_chip->data_buf = kmalloc(page_bytes, GFP_KERNEL);
+ 	if (!meson_chip->data_buf)
+@@ -1351,6 +1400,10 @@
+ 	ret = meson_nand_bch_mode(nand);
+ 	if (ret)
+ 		return -EINVAL;
++	dev_info(nfc->dev, "ecc %d/%d steps %d bch_mode %d\n",
++		 nand->ecc.strength, nand->ecc.size,
++		 mtd->writesize / nand->ecc.size,
++		 meson_chip->bch_mode);
+ 
+ 	nand->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
+ 	nand->ecc.write_page_raw = meson_nfc_write_page_raw;

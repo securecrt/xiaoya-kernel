@@ -1,0 +1,18 @@
+#!/bin/sh
+# Print SDIO device id(s) -> Wi-Fi chip verdict. Read-only.
+found=0
+for d in /sys/bus/mmc/devices/*/ /sys/bus/sdio/devices/*/; do
+    [ -f "$d/device" ] || continue
+    found=1
+    id=$(cat "$d/device" 2>/dev/null)
+    vendor=$(cat "$d/vendor" 2>/dev/null)
+    case "$id" in
+        0xa9a6) chip="AP6212 (BCM43438) -> brcmfmac43430-sdio.*" ;;
+        0xa9bf) chip="AP6255 (BCM43455) -> brcmfmac43455-sdio.*" ;;
+        *)      chip="UNKNOWN id - report this" ;;
+    esac
+    echo "$d vendor=$vendor device=$id  $chip"
+done
+[ "$found" = 1 ] || echo "(no SDIO device enumerated yet - check mmc host / WL_REG_ON / 32k LPO in DT)"
+# Also show MMC hosts regardless
+ls /sys/class/mmc_host/ 2>/dev/null | sed 's/^/mmc_host: /'

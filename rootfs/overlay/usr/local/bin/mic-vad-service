@@ -1,0 +1,63 @@
+#!/bin/sh
+# mic-vad-service: supervisor for the mic-vad daemon (PDM capture
+# + energy VAD + LED ring). Started at boot by /sbin/init in a
+# background subshell; every failure here is isolated from init,
+# SSH and the serial shell.
+#   mic-vad-service start|stop|restart|status|log [lines]
+# Env overrides (also honoured at boot if exported by init):
+#   MIC_VAD_ARGS   extra mic-vad args, e.g. "--margin-db 10"
+#   MIC_VAD_STATS  stats interval seconds (default 10)
+# Note: while running it owns hw:0,3; stop it before mic-test.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PIDFILE=/run/mic-vad.pid
+ENABLED=/run/mic-vad.enabled
+LOG=/tmp/mic-vad.log
+STATS=${MIC_VAD_STATS:-10}
+
+sup_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" 2>/dev/null; }
+alive() { p=$(sup_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+case "${1:-status}" in
+  start)
+    if alive; then echo "mic-vad: already running (supervisor $(sup_pid))"; exit 0; fi
+    audio-route
+    : > "$ENABLED"
+    setsid sh -c '
+      while [ -f /run/mic-vad.enabled ]; do
+        echo "[mic-vad-service] starting mic-vad $(date 2>/dev/null)"
+        mic-vad --stats-sec "$1" $2
+        echo "[mic-vad-service] mic-vad exited rc=$?; respawn in 2s"
+        sleep 2
+      done
+      echo "[mic-vad-service] supervisor stopped"
+    ' sh "$STATS" "$MIC_VAD_ARGS" </dev/null >>"$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "mic-vad: started supervisor=$! log=$LOG"
+    ;;
+  stop)
+    rm -f "$ENABLED"
+    killall mic-vad 2>/dev/null
+    p=$(sup_pid); [ -n "$p" ] && kill "$p" 2>/dev/null
+    sleep 1
+    killall -9 mic-vad 2>/dev/null
+    rm -f "$PIDFILE"
+    led all 12 >/dev/null 2>&1
+    echo "mic-vad: stopped, LED restored to 12"
+    ;;
+  restart)
+    "$0" stop; sleep 1; "$0" start ;;
+  status)
+    if alive; then echo "mic-vad: supervisor pid=$(sup_pid)"; else echo "mic-vad: not running"; fi
+    for p in $(pidof mic-vad 2>/dev/null); do
+      echo "mic-vad: daemon pid=$p $(grep -E '^(VmRSS|VmSize):' /proc/$p/status 2>/dev/null | tr '\n' ' ')"
+      awk '{printf "mic-vad: cpu_ticks utime=%s stime=%s starttime=%s\n", $14, $15, $22}' /proc/$p/stat 2>/dev/null
+    done
+    led get 2>/dev/null | head -1
+    echo "--- last log lines ($LOG) ---"
+    tail -n 15 "$LOG" 2>/dev/null || echo "(no log yet)"
+    ;;
+  log)
+    tail -n "${2:-40}" "$LOG" 2>/dev/null || echo "(no log yet)" ;;
+  *)
+    echo "usage: mic-vad-service start|stop|restart|status|log [lines]" >&2; exit 2 ;;
+esac

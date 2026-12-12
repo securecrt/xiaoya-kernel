@@ -1,0 +1,62 @@
+# secrets
+wifi-creds.conf
+*creds*
+*.key
+# kernel source & toolchain & build trees
+src/
+build/
+build-qemu/
+out/
+toolchain/
+modules-stage/
+ramstage/
+package/
+host-tools/
+busybox-build/
+dropbear-build/
+rp105/
+tools/ramprobe
+# staging / artifacts
+.stage/
+__pycache__/
+*.o
+*.ko
+*.so
+*.a
+*.img
+*.cpio
+*.cpio.gz
+*.tar.xz
+*.tar.gz
+*.bak
+dts/stock/
+initramfs/firmware/
+initramfs/initramfs.cpio.gz
+rootfs/aec/build-*/
+rootfs/aec/*.tar.gz
+rootfs/overlay/usr/local/lib/
+# training data / models / audio captures
+mww-train/data/
+mww-train/features_*/
+mww-train/trained_models/
+mww-train/microWakeWord/
+mww-train/*.wav
+mww-train/*.npy
+mww-train/*.log
+mww-train/g2pW/
+mww-train/.cuda-cache/
+mww-train/models/
+mww-train/negative_datasets/
+
+# venv / captures / binaries (2026-12-12 commit cleanup)
+mww-train/.venv*/
+tools/aec-sweep/out*/
+tools/**/*.wav
+tools/**/*.raw
+tools/**/*.log
+tools/aec-retest-*/raw/
+rootfs/overlay/usr/local/bin/xiaoya-frontend
+rootfs/overlay/usr/local/share/sounds/
+*.wav
+cont_runner
+*.bak-*

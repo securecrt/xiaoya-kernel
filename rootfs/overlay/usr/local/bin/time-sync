@@ -1,0 +1,90 @@
+#!/bin/sh
+# time-sync (rootfs): NTP clock step at boot + continuous
+# discipline. The board has no usable RTC (boots at 1970), so
+# until this runs, log/file timestamps are meaningless.
+#   Phase 1: wait for wlan0 IPv4 + DNS, then `ntpd -n -q` to
+#     step the clock in one shot. Retries with backoff forever
+#     (background, failure-isolated: never blocks init/SSH).
+#   Phase 2: busybox ntpd daemon (client only, no -l server)
+#     keeps the clock disciplined; restarted if it ever exits.
+# Servers: DHCP option 42 (/run/ntp-servers, written by the
+# udhcpc script) first if present, then three independent
+# public pools - never a single source. rdate is in busybox
+# too but TCP/37 servers are effectively extinct; not used.
+# Timezone: /etc/localtime = America/Los_Angeles tzfile (see
+# overlay etc/); TZ env below is only a fallback for shells
+# that do not read /etc/localtime, with US DST rules.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export TZ="${TZ:-PST8PDT,M3.2.0,M11.1.0}"
+exec >>/tmp/time-sync.log 2>&1
+set +e
+echo "time-sync: start $(date) (uptime $(cut -d. -f1 /proc/uptime)s)"
+
+# Single instance: init starts one; manual re-runs no-op.
+PIDFILE=/run/time-sync.pid
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+    echo "time-sync: already running (pid $(cat "$PIDFILE")), exiting"
+    exit 0
+fi
+echo $$ >"$PIDFILE" 2>/dev/null
+
+peer_args() {
+    args=""
+    if [ -s /run/ntp-servers ]; then
+        for s in $(cat /run/ntp-servers 2>/dev/null); do
+            args="$args -p $s"
+        done
+    fi
+    for s in pool.ntp.org time.cloudflare.com time.google.com; do
+        args="$args -p $s"
+    done
+    echo "$args"
+}
+
+has_ip() { ip addr show wlan0 2>/dev/null | grep -q 'inet '; }
+clock_sane() { [ "$(date +%Y 2>/dev/null)" -ge 2024 ] 2>/dev/null; }
+
+# DNS must work for pool hostnames. resolv.conf is normally
+# written by the udhcpc script on bound/renew; if it is still
+# empty (adopted initramfs lease, renewal not yet done), seed
+# the default gateway as nameserver - DHCP will overwrite it.
+ensure_dns() {
+    grep -q '^nameserver' /etc/resolv.conf 2>/dev/null && return 0
+    gw=$(ip route 2>/dev/null | awk '/^default/ {print $3; exit}')
+    if [ -n "$gw" ]; then
+        echo "nameserver $gw" >/etc/resolv.conf 2>/dev/null
+        echo "time-sync: resolv.conf was empty, seeded gateway $gw as DNS"
+    fi
+}
+
+# --- phase 1: one-shot step until the clock is sane ---
+delay=5
+until clock_sane; do
+    if has_ip; then
+        ensure_dns
+        echo "time-sync: stepping clock via ntpd -q (peers:$(peer_args))"
+        # shellcheck disable=SC2046
+        timeout 40 ntpd -n -q $(peer_args)
+        rc=$?
+        echo "time-sync: ntpd -q rc=$rc, date now: $(date)"
+        clock_sane && break
+    else
+        echo "time-sync: no IPv4 on wlan0 yet, waiting"
+    fi
+    sleep "$delay"
+    [ "$delay" -lt 120 ] && delay=$((delay * 2))
+done
+echo "time-sync: clock sane: $(date) / $(date -u) UTC"
+
+# --- phase 2: daemon discipline, supervised forever ---
+while true; do
+    ensure_dns
+    echo "time-sync: starting ntpd daemon (peers:$(peer_args))"
+    # shellcheck disable=SC2046
+    ntpd -n $(peer_args) &
+    npid=$!
+    echo "$npid" >/run/ntpd.pid 2>/dev/null
+    wait "$npid"
+    echo "time-sync: ntpd exited rc=$? at $(date), restarting in 30s"
+    sleep 30
+done

@@ -1,0 +1,944 @@
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-axg-s420.dts
+@@ -0,0 +1,941 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * 晓雅 Mini / Rokid Mini class speaker, board axg_s420_v1
++ * Amlogic A113X, 256 MiB DDR, SLC NAND, AP6212 (BCM43438, SDIO
++ * 0xa9a6 confirmed on stock 2026-12-10) SDIO Wi-Fi+BT.
++ *
++ * Draft for mainline 7.3.8, Milestone 1 (RAM-boot only).
++ * Every pin/GPIO below is translated from the vendor DTB extracted
++ * from stock boot.img (see stock/vendor.dts + HARDWARE.md in this dir).
++ * Vendor GPIO numbering == mainline meson-axg-gpio.h numbering
++ * (verified: wifi power 54=GPIOX_7 and BT reset 68=GPIOX_21 match the
++ * S400 reference board exactly).
++ *
++ * HARD RULES for bring-up:
++ *  - RAM-boot trial slot in recovery. ONLY recovery is writable
++ *    (self-flash from mainline, 2026-12-10); all other NAND
++ *    partitions read-only, no nand-on-flash-bbt.
++ *  - bootloader (0-2M) and tpl (8-16M) are never to be written.
++ *  - The UBI "data" volume lives inside "system" and is sacred.
++ *
++ * Uncertain items are marked TODO with the vendor value cited.
++ */
++
++/dts-v1/;
++
++#include "meson-axg.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/gpio/meson-axg-gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/clock/axg-clkc.h>
++#include <dt-bindings/thermal/thermal.h>
++
++/ {
++	/* TODO: vendor root compatible is just "amlogic, axg",
++	 * model "Rokid", amlogic-dt-id "banban_m_a113". A113X has no
++	 * mainline dtsi; a113d/meson-axg is the established fallback. */
++	compatible = "amlogic,axg-s420", "amlogic,a113d", "amlogic,meson-axg";
++	model = "Rokid Mini (axg_s420_v1)";
++	/* Vendor U-Boot multi-dtb tool keys DTB selection/acceptance on
++	 * amlogic-dt-id (stock DTB: banban_m_a113). Without it bootm
++	 * silently keeps the _aml_dtb vendor DTB, whose clkc parent is
++	 * hiubus (not syscon) and mainline clkc/uart never probe.
++	 * Boot must load this DTB first: imgread dtb recovery dtb_mem_addr
++	 * before imgread kernel + bootm. */
++	amlogic-dt-id = "banban_m_a113";
++
++	aliases {
++		serial0 = &uart_AO;	/* console, GPIOAO_0/1 */
++		serial1 = &uart_A;	/* BT, GPIOX_8..11, vendor /dev/ttyS1 */
++	};
++
++	chosen {
++		/*
++		 * Vendor DTB has NO /chosen at all: bootargs come from the
++		 * Android boot.img cmdline / U-Boot environment, whose
++		 * console=ttyS0 does not exist in mainline. Robustness:
++		 * same string is built in via CONFIG_CMDLINE +
++		 * CMDLINE_FORCE (arm64 has no CMDLINE_EXTEND), so
++		 * earlycon + console=ttyAML0 always win regardless of
++		 * what U-Boot passes. Tradeoff: bootloader params
++		 * (mem=, ramoops) are ignored -- acceptable for M1
++		 * observability; revisit before production rootfs.
++		 * earlycon address: uart_AO at 0xff800000+0x3000.
++		 * No root= yet: M1 boots an initramfs shell; NAND is
++		 * read-only inspection only.
++		 */
++		bootargs = "earlycon=meson,mmio32,0xff803000,115200n8 console=ttyAML0,115200 loglevel=7";
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		/* Vendor: linux,usable-memory = <0 0 0 0x10000000> (256 MiB).
++		 * meson-axg.dtsi already reserves hwrom 0-16M (no-map) and
++		 * secmon 0x5000000+3M (no-map); vendor secmon shared-dma-pool
++		 * was alloc-ranges 0x5000000 size 4M reusable, reserve_mem
++		 * 3M -- the dtsi 3M no-map is the conservative equivalent.
++		 * TODO: confirm vendor U-Boot does not shrink/relocate this. */
++		reg = <0x0 0x0 0x0 0x10000000>;
++	};
++
++	reserved-memory {
++		/* 256 MiB total: keep CMA small. JetHub (512M+) uses 4M.
++		 * TODO: size once audio/Wi-Fi DMA behaviour is measured;
++		 * vendor DTB has no CMA node at all. */
++		linux,cma {
++			size = <0x0 0x400000>;
++		};
++	};
++
++	/*
++	 * Fixed regulators: vendor DTB describes none. Values follow the
++	 * S400/JetHub AXG pattern. TODO: actual rail voltages unknown --
++	 * vqmmc in particular decides whether SDIO UHS modes are legal.
++	 * Vendor SDIO caps list UHS SDR12/25/50/104, but max-frequency
++	 * in the vendor node is 100 MHz; we start at 50 MHz HS only.
++	 */
++	vddao_3v3: regulator-vddao-3v3 {
++		compatible = "regulator-fixed";
++		regulator-name = "VDDAO_3V3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	vcc_3v3: regulator-vcc-3v3 {
++		compatible = "regulator-fixed";
++		regulator-name = "VCC_3V3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		vin-supply = <&vddao_3v3>;
++		regulator-always-on;
++	};
++
++	vddio_ao18: regulator-vddio-ao18 {
++		compatible = "regulator-fixed";
++		regulator-name = "VDDIO_AO18";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		vin-supply = <&vddao_3v3>;
++		regulator-always-on;
++	};
++
++	vddio_boot: regulator-vddio-boot {
++		compatible = "regulator-fixed";
++		regulator-name = "VDDIO_BOOT";
++		/* UNUSED on this board (kept only as a named rail;
++		 * vendor declares no vqmmc, IO rail is board-fixed).
++		 * Do not wire this to &sd_emmc_b vqmmc-supply. */
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		vin-supply = <&vddao_3v3>;
++		regulator-always-on;
++	};
++
++	/*
++	 * Wi-Fi 32 kHz LPO: vendor wifi_32k_pins = GPIOX_20 function
++	 * pwm_a; wifi_pwm_conf channel1 pwms=<pwm@ffd1b000 0 0x7558 0>
++	 * duty 0x3aac (period 30040 ns = 33.29 kHz nominal).
++	 * clk-pwm requires period == floor/ceil(1e9/clock-frequency)
++	 * with zero tolerance, so vendor 30040 + 32768 fails probe
++	 * (-22, seen on HW 2026-12-10). Use 30518 ns = 32.768 kHz
++	 * like S400 (same AXG + BCM43438 + GPIOX_7 WL_REG_ON);
++	 * vendor 30040 is +1.59% off nominal LPO, no benefit.
++	 * A second vendor conf (channel 2, period 0x754e) is unused by
++	 * the wifi node and omitted.
++	 */
++	wifi32k: wifi32k {
++		compatible = "pwm-clock";
++		#clock-cells = <0>;
++		clock-frequency = <32768>;
++		pwms = <&pwm_ab 0 30518 0>; /* 32.768 kHz, duty forced 50% */
++	};
++
++	sdio_pwrseq: sdio-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		/* Vendor power_on_pin = <periphs 54 0> = GPIOX_7
++		 * (periphs base 15 + 54 = stock gpio-69, out hi when
++		 * enabled -- measured on stock 2026-12-10).
++		 * mmc-pwrseq-simple reset-gpios is active-low semantics:
++		 * asserted (physical low) = WL_REG_ON off, de-asserted
++		 * (physical high) = on. Polarity confirmed.
++		 * Vendor sequence (stock dmesg): WL_REG_ON low for
++		 * 200-380 ms, then high, ~509 ms before SDIO reset/
++		 * enumeration. Without the post delay the card
++		 * enumerates (CMD52 OK) but brcmfmac first CMD53
++		 * chipid read returns 0xffffffff. Mirror the vendor
++		 * settle time; power-off delay covers re-power cycles. */
++		reset-gpios = <&gpio GPIOX_7 GPIO_ACTIVE_LOW>;
++		post-power-on-delay-ms = <500>;
++		power-off-delay-us = <300000>;
++		clocks = <&wifi32k>;
++		clock-names = "ext_clock";
++	};
++
++	keys {
++		compatible = "adc-keys";
++		io-channels = <&saradc 0>;
++		io-channel-names = "buttons";
++		/*
++		 * Vendor /adc_keypad: SAR ADC ch0, raw values
++		 * 190/310/420/560, tolerance +-40, codes
++		 * 0x74/0x72/0x73/0x71, names power/vol-/vol+/wifi.
++		 * Conversion assumes 10-bit full scale (1024) and
++		 * vref 1.8V (S400 pattern): uV = raw * 1800000 / 1024.
++		 *   190 -> 334k, 310 -> 545k, 420 -> 738k, 560 -> 984k
++		 * TODO: vref and full-scale are unverified; calibrate
++		 * against /sys iio raw readings on first boot.
++		 * Note vendor "wifi" key code 0x71 = KEY_MUTE, kept exact.
++		 */
++		keyup-threshold-microvolt = <1300000>;
++
++		button-power {
++			label = "Power";
++			linux,code = <KEY_POWER>;	/* vendor 0x74 */
++			press-threshold-microvolt = <334000>;
++		};
++
++		button-volume-down {
++			label = "Volume Down";
++			linux,code = <KEY_VOLUMEDOWN>;	/* vendor 0x72 */
++			press-threshold-microvolt = <545000>;
++		};
++
++		button-volume-up {
++			label = "Volume Up";
++			linux,code = <KEY_VOLUMEUP>;	/* vendor 0x73 */
++			press-threshold-microvolt = <738000>;
++		};
++
++		button-wifi {
++			label = "Wifi";			/* vendor name */
++			linux,code = <KEY_MUTE>;	/* vendor 0x71 */
++			press-threshold-microvolt = <984000>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++		/* Vendor gpios = <periphs 0..3 0> = GPIOZ_0..3,
++		 * default-state "on" for all four. Polarity TODO:
++		 * vendor flag 0; if LEDs are active-low on the board
++		 * these will appear inverted. */
++		remote-led {
++			label = "remote-led";
++			gpios = <&gpio GPIOZ_0 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		sys-led {
++			label = "sys-led";
++			gpios = <&gpio GPIOZ_1 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		net-led {
++			label = "net-led";
++			gpios = <&gpio GPIOZ_2 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++
++		/* "xmla" = 小米爱? label kept verbatim from vendor. */
++		xmla-led {
++			label = "xmla-led";
++			gpios = <&gpio GPIOZ_3 GPIO_ACTIVE_HIGH>;
++			default-state = "on";
++		};
++	};
++
++	/*
++	 * LED ring SDB (shutdown) enable: vendor circleled
++	 * led_gpio_sdb = <ao 3 0> = GPIOAO_3. leds-is31fl32xx has no
++	 * enable-gpios support, so hog it on. TODO: polarity -- if the
++	 * ring stays dark, flip to ACTIVE_LOW / output-low. SDB on
++	 * IS31FL3236 is active-high enable.
++	 */
++	dmics: audio-codec-3 {
++		#sound-dai-cells = <0>;
++		compatible = "dmic-codec";
++		/* 4 PDM mics on 2 data lines (GPIOA_15/16). Vendor
++		 * capture contract is 8ch interleaved incl. loopback;
++		 * mainline gives PDM and loopback as separate PCMs and
++		 * userspace merges (see KERNEL.md §3a). */
++		num-channels = <4>;
++		wakeup-delay-ms = <50>;
++		sound-name-prefix = "MIC";
++	};
++
++	/*
++	 * TEMP (2026-12-10): AD82584F amp has no mainline driver, so
++	 * dai-link-6 codec end never registers and the whole card
++	 * defer-probes forever (can't parse dai). Stand in with the
++	 * mainline spdif-dit dummy (same as S400) so the card
++	 * registers and the PDM + TDM loopback capture chain can be
++	 * validated. Amp reset GPIO is unclaimed in this state;
++	 * playback may be silent. Replace with a real AD82584F
++	 * codec driver once its init sequence is reverse-engineered
++	 * from the stock kernel; revert link-6 codec, routing and
++	 * rx-mask then.
++	 */
++	spdif_dit: audio-codec-4 {
++		#sound-dai-cells = <0>;
++		compatible = "linux,spdif-dit";
++		sound-name-prefix = "DIT";
++	};
++
++	sound {
++		compatible = "amlogic,axg-sound-card";
++		model = "AML-AXGSOUND";	/* vendor aml-audio-card,name */
++		/*
++		 * Routing adapted from S400, trimmed to what is wired:
++		 *  - playback: FRDDR -> TDMOUT_C -> TDMC -> AD82584F
++		 *  - capture:  PDM -> TODDR (mic array)
++		 *  - capture:  TDMIN_LB (TDMC loopback ref) -> TODDR
++		 * Vendor loopback block merged these in hardware
++		 * (datain_src=4 chnum=8 mask=0x3f, datalb_src=5
++		 * chnum=2 mask=0x3); mainline axg-card cannot express
++		 * that merge -- separate PCMs + userspace shim.
++		 * TODO: exact TODDR/FRDDR assignment and widget names
++		 * to be validated against axg-card DAPM on hardware.
++		 * link-6 codec: AD82584F amp (stock init tables in driver).
++		 */
++		audio-aux-devs = <&tdmin_c>, <&tdmin_lb>, <&tdmout_c>;
++		audio-widgets = "Speaker", "Speaker Left",
++				"Speaker", "Speaker Right";
++		audio-routing = "TDMOUT_C IN 0", "FRDDR_A OUT 2",
++				"TDMOUT_C IN 1", "FRDDR_B OUT 2",
++				"TDMOUT_C IN 2", "FRDDR_C OUT 2",
++				"TDM_C Playback", "TDMOUT_C OUT",
++				"TDMIN_C IN 2", "TDM_C Capture",
++				"TDMIN_C IN 5", "TDM_C Loopback",
++				"TDMIN_LB IN 2", "TDM_C Loopback",
++				"TDMIN_LB IN 5", "TDM_C Capture",
++				"TODDR_A IN 4", "PDM Capture",
++				"TODDR_B IN 4", "PDM Capture",
++				"TODDR_C IN 4", "PDM Capture",
++				"TODDR_A IN 6", "TDMIN_LB OUT",
++				"TODDR_B IN 6", "TDMIN_LB OUT",
++				"TODDR_C IN 6", "TDMIN_LB OUT",
++				"TODDR_A IN 2", "TDMIN_C OUT",
++				"TODDR_B IN 2", "TDMIN_C OUT",
++				"TODDR_C IN 2", "TDMIN_C OUT",
++				"Speaker Left", "AD82584F OUTL",
++				"Speaker Right", "AD82584F OUTR";
++		clocks = <&clkc CLKID_HIFI_PLL>,
++			 <&clkc CLKID_MPLL0>,
++			 <&clkc CLKID_MPLL1>;
++		assigned-clocks = <&clkc CLKID_HIFI_PLL>,
++				  <&clkc CLKID_MPLL0>,
++				  <&clkc CLKID_MPLL1>;
++		assigned-clock-rates = <589824000>,
++				       <270950400>,
++				       <393216000>;
++
++		/* Frontend PCMs. Vendor userspace contract was
++		 * playback hw:0,2 capture hw:0,3; ordering here keeps
++		 * frddr_c at index 2 and toddr_a at index 3 as a
++		 * starting point -- TODO verify actual PCM numbering. */
++		dai-link-0 { sound-dai = <&frddr_a>; };
++		dai-link-1 { sound-dai = <&frddr_b>; };
++		dai-link-2 { sound-dai = <&frddr_c>; };
++		dai-link-3 { sound-dai = <&toddr_a>; };
++		dai-link-4 { sound-dai = <&toddr_b>; };
++		dai-link-5 { sound-dai = <&toddr_c>; };
++
++		/* Vendor dai-link@2: TDMC i2s, continuous-clock,
++		 * 2 slots x 32-bit, mclk 12.288 MHz (256fs @ 48k),
++		 * lane masks out=<1 0> in=<0 1> -> tx lane 0, rx lane 1. */
++		dai-link-6 {
++			sound-dai = <&tdmif_c>;
++			dai-format = "i2s";
++			dai-tdm-slot-num = <2>;
++			dai-tdm-slot-width = <32>;
++			dai-tdm-slot-tx-mask-0 = <1 1>;
++			/* amp is playback-only; no rx lane */
++			mclk-fs = <256>;
++			continuous-clock;
++
++			codec {
++				sound-dai = <&ad82584f>;
++			};
++		};
++
++		dai-link-7 {
++			sound-dai = <&pdm>;
++
++			codec {
++				sound-dai = <&dmics>;
++			};
++		};
++	};
++
++	thermal-zones {
++		/*
++		 * Vendor aml-thermal trips: 70C/80C passive, 85C hot,
++		 * 260C(?) critical (0x3f7a0 = 260000 mC -- clearly a
++		 * vendor placeholder). Mainline uses SCPI sensors;
++		 * sensor index TODO (vendor thermal-sensors = <&aml 3>,
++		 * JetHub uses scpi index 0). Cooling via cpu nodes
++		 * (SCPI cpufreq) per JetHub pattern.
++		 */
++		cpu_thermal: cpu-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&scpi_sensors 0>;
++
++			trips {
++				cpu_passive: cpu-passive {
++					temperature = <70000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				cpu_hot: cpu-hot {
++					temperature = <80000>;
++					hysteresis = <1000>;
++					type = "hot";
++				};
++
++				cpu_critical: cpu-critical {
++					temperature = <100000>;
++					hysteresis = <1000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++
++				map1 {
++					trip = <&cpu_hot>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++	};
++};
++
++&gpio_ao {
++	led-ring-sdb-hog {
++		gpio-hog;
++		gpios = <GPIOAO_3 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "led-ring-sdb";
++	};
++};
++
++/* Console UART: vendor serial@3000 (AO bus), pins GPIOAO_0/1
++ * function uart_ao_a, irq SPI 193 (0xc1), fifosize 64. */
++&uart_AO {
++	status = "okay";
++	pinctrl-0 = <&uart_ao_a_pins>;
++	pinctrl-names = "default";
++};
++
++/*
++ * Bluetooth UART: vendor serial@ffd24000 status okay, pins
++ * GPIOX_8/9/10/11 function uart_a (TX/RX/CTS/RTS), fifosize 128,
++ * BSA on /dev/ttyS1. BT reset: bt-dev gpio_reset = <periphs 68 0>
++ * = GPIOX_21 (== S400 BT shutdown-gpios, ACTIVE_HIGH).
++ * TODO: chip variant (43438 vs 4345C0) follows the Wi-Fi chip ID;
++ * compatible below is the 6212 assumption. max-speed unknown --
++ * vendor DTB gives no baud; hci_bcm default applies.
++ */
++&uart_A {
++	status = "okay";
++	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
++	pinctrl-names = "default";
++	uart-has-rtscts;
++
++	bluetooth {
++		compatible = "brcm,bcm43438-bt";
++		shutdown-gpios = <&gpio GPIOX_21 GPIO_ACTIVE_HIGH>;
++		clocks = <&wifi32k>;
++		clock-names = "lpo";
++	};
++};
++
++/*
++ * I2C buses. Vendor naming vs mainline (by address; measured on
++ * stock 2026-12-10: SN3236 vendor bus1 @0x3f, AD82584F vendor
++ * bus3 @0x31 -- vendor sysfs index != mainline index, map by
++ * controller address only):
++ *   i2c-AO 0xff805000 AO_10/11 -> &i2c_AO  (cap touch @0x28)
++ *   i2c-A  0xffd1f000 Z_6/7    -> &i2c0    (sn3236 ring @0x3f)
++ *   i2c-B  0xffd1e000 Z_8/9    -> &i2c1    (only disabled codecs)
++ *   i2c-C  0xffd1d000 A_17/18  -> &i2c2    (ad82584f @0x31)
++ *   i2c-D  0xffd1c000 A_6/7    -> &i2c3    (vendor disabled)
++ * All vendor buses: master_i2c_speed 300000 (0x493e0).
++ * TODO: mainline meson i2c clock-frequency -- 300kHz may exceed
++ * some slaves' comfort; start at 100kHz default, raise later.
++ */
++&i2c_AO {
++	status = "okay";
++	pinctrl-0 = <&i2c_ao_sck_10_pins>, <&i2c_ao_sda_11_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <300000>; /* vendor master_i2c_speed */
++
++	/*
++	 * Capacitive touch: vendor touchkey (parent) status disabled,
++	 * cap_i2c @0x28 status okay, i2c_bus "i2c_bus_ao",
++	 * interrupt = <6>, touch_gpio_en = <periphs 44 1> = GPIOA_18
++	 * -- which is also the i2c2 (amp bus) SCK pin, so this node
++	 * is almost certainly stale/unpopulated. Kept disabled.
++	 * TODO: probe 0x28 on i2c_AO and read product ID reg 0xFD
++	 * (CAP1114 supported from 7.3; CAP1166 is not) before enabling.
++	 * interrupt=<6> meaning unknown (GPIOAO_6 is the IR pin).
++	 */
++	cap_touch: touch@28 {
++		compatible = "microchip,cap1114";
++		reg = <0x28>;
++		status = "disabled";
++	};
++};
++
++&i2c0 {
++	status = "okay";
++	pinctrl-0 = <&i2c0_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <300000>; /* vendor master_i2c_speed */
++
++	/*
++	 * LED ring: vendor circleled/sn_i2c0, compatible
++	 * "amlogic, sn3236_i2c", i2c_bus "i2c_bus_a", reg 0x3f,
++	 * led_num 36, led_map rotation starting at 18
++	 * (18..35,0..17), use_24m_clock 0. SN3236 presumed
++	 * IS31FL3236-register-compatible; binding has si-en,sn3218/
++	 * sn3216 but no sn3236, so try issi,is31fl3236.
++	 * Channel numbering in binding is 1..36; labels below encode
++	 * the vendor led_map so userspace can recover ring order:
++	 * label index = position in vendor map for that channel.
++	 * TODO: verify clone compatibility + SDB polarity on HW.
++	 * (sn3193 @0x68 on same bus is vendor-disabled; omitted.)
++	 */
++	led_ring: led-controller@3f {
++		compatible = "issi,is31fl3236a"; /* 3236 cdef in 7.3.8 lacks brightness_steps (RP105 audit); 3236a cdef identical + steps, no 22khz-pwm prop */
++		reg = <0x3f>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led@1 {
++			reg = <1>;
++			label = "ring:pos18:ch0";
++		};
++		led@2 {
++			reg = <2>;
++			label = "ring:pos19:ch1";
++		};
++		led@3 {
++			reg = <3>;
++			label = "ring:pos20:ch2";
++		};
++		led@4 {
++			reg = <4>;
++			label = "ring:pos21:ch3";
++		};
++		led@5 {
++			reg = <5>;
++			label = "ring:pos22:ch4";
++		};
++		led@6 {
++			reg = <6>;
++			label = "ring:pos23:ch5";
++		};
++		led@7 {
++			reg = <7>;
++			label = "ring:pos24:ch6";
++		};
++		led@8 {
++			reg = <8>;
++			label = "ring:pos25:ch7";
++		};
++		led@9 {
++			reg = <9>;
++			label = "ring:pos26:ch8";
++		};
++		led@10 {
++			reg = <10>;
++			label = "ring:pos27:ch9";
++		};
++		led@11 {
++			reg = <11>;
++			label = "ring:pos28:ch10";
++		};
++		led@12 {
++			reg = <12>;
++			label = "ring:pos29:ch11";
++		};
++		led@13 {
++			reg = <13>;
++			label = "ring:pos30:ch12";
++		};
++		led@14 {
++			reg = <14>;
++			label = "ring:pos31:ch13";
++		};
++		led@15 {
++			reg = <15>;
++			label = "ring:pos32:ch14";
++		};
++		led@16 {
++			reg = <16>;
++			label = "ring:pos33:ch15";
++		};
++		led@17 {
++			reg = <17>;
++			label = "ring:pos34:ch16";
++		};
++		led@18 {
++			reg = <18>;
++			label = "ring:pos35:ch17";
++		};
++		led@19 {
++			reg = <19>;
++			label = "ring:pos0:ch18";
++		};
++		led@20 {
++			reg = <20>;
++			label = "ring:pos1:ch19";
++		};
++		led@21 {
++			reg = <21>;
++			label = "ring:pos2:ch20";
++		};
++		led@22 {
++			reg = <22>;
++			label = "ring:pos3:ch21";
++		};
++		led@23 {
++			reg = <23>;
++			label = "ring:pos4:ch22";
++		};
++		led@24 {
++			reg = <24>;
++			label = "ring:pos5:ch23";
++		};
++		led@25 {
++			reg = <25>;
++			label = "ring:pos6:ch24";
++		};
++		led@26 {
++			reg = <26>;
++			label = "ring:pos7:ch25";
++		};
++		led@27 {
++			reg = <27>;
++			label = "ring:pos8:ch26";
++		};
++		led@28 {
++			reg = <28>;
++			label = "ring:pos9:ch27";
++		};
++		led@29 {
++			reg = <29>;
++			label = "ring:pos10:ch28";
++		};
++		led@30 {
++			reg = <30>;
++			label = "ring:pos11:ch29";
++		};
++		led@31 {
++			reg = <31>;
++			label = "ring:pos12:ch30";
++		};
++		led@32 {
++			reg = <32>;
++			label = "ring:pos13:ch31";
++		};
++		led@33 {
++			reg = <33>;
++			label = "ring:pos14:ch32";
++		};
++		led@34 {
++			reg = <34>;
++			label = "ring:pos15:ch33";
++		};
++		led@35 {
++			reg = <35>;
++			label = "ring:pos16:ch34";
++		};
++		led@36 {
++			reg = <36>;
++			label = "ring:pos17:ch35";
++		};
++	};
++};
++
++&i2c1 {
++	/* Vendor i2c-B okay but every child disabled
++	 * (tlv320adc3101@0x19, tas5707@0x1b/0x1d -- note node names
++	 * say @30/@36/@3a but reg cells are 0x19/0x1b/0x1d).
++	 * Enable the bus for probing; no children. */
++	status = "okay";
++	pinctrl-0 = <&i2c1_z_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <300000>; /* vendor master_i2c_speed */
++};
++
++&i2c2 {
++	status = "okay";
++	pinctrl-0 = <&i2c2_a_pins>;
++	pinctrl-names = "default";
++	clock-frequency = <300000>; /* vendor master_i2c_speed */
++
++	/*
++	 * Speaker amp: vendor ad82584f_30@30, compatible
++	 * "ESMT, ad82584f", reg 0x31, reset_pin = <periphs 27 0>
++	 * = GPIOA_1, status okay, on i2c-C. No mainline driver yet;
++	 * compatible below is a proposal for the future driver.
++	 * TODO: reset polarity (vendor flag 0; tas5707-style amps
++	 * are usually active-low), supplies, and whether GPIOA_1
++	 * (also mclk_b pin) conflicts with anything -- TDMB is
++	 * unwired, so no conflict expected.
++	 */
++	ad82584f: audio-codec@31 {
++		compatible = "esmt,ad82584f";
++		reg = <0x31>;
++		#sound-dai-cells = <0>;
++		reset-gpios = <&gpio GPIOA_1 GPIO_ACTIVE_LOW>;
++		sound-name-prefix = "AD82584F";
++	};
++};
++
++/* &i2c3: vendor i2c-D disabled, pins GPIOA_6/7 (also tdmc
++ * dout2/dout3). Left disabled. */
++
++/* PWM_AB: vendor pwm@ffd1b000 okay (channels A/B); wifi 32k on
++ * channel 0 / GPIOX_20. pwm@ffd1a000 (CD) and AO PWMs disabled. */
++&pwm_ab {
++	status = "okay";
++	pinctrl-0 = <&pwm_a_x20_pins>;
++	pinctrl-names = "default";
++};
++
++&saradc {
++	status = "okay";
++	vref-supply = <&vddio_ao18>;
++};
++
++/* IR receiver: vendor rc@0xff808040 okay, pin GPIOAO_6 ir_in.
++ * Optional for M1; harmless to enable. */
++&ir {
++	status = "okay";
++	pinctrl-0 = <&remote_input_ao_pins>;
++	pinctrl-names = "default";
++};
++
++/*
++ * SDIO Wi-Fi: vendor sdio@ffe05000, pins GPIOX_0..5 function sdio
++ * (d0-d3, clk=X_4, cmd=X_5), bus-width 4, max-frequency 100 MHz
++ * (node) / f_max 200 MHz (child caps), non-removable, disable-wp,
++ * caps incl. UHS SDR104 + SDIO IRQ. Wi-Fi irq: interrupt_pin
++ * <periphs 53 0> = GPIOX_6, irq_trigger_type GPIO_IRQ_LOW.
++ * Start conservative: no UHS (vendor node declares none), SDIO IRQ
++ * via in-band first; out-of-band GPIO irq node commented below.
++ * 2026-12-10: at 50 MHz HS the card enumerates (CMD52 CCCR/CIS
++ * OK, ALP ready) but brcmfmac first CMD53 chipid read returns
++ * 0xffffffff (F2 -52), with mmc err_stats all zero (transfer
++ * itself did not fail). Stock runs 50 MHz on this board and
++ * power-cycles WL_REG_ON with ~509 ms settle before SDIO
++ * reset; pwrseq timing mirrors that (see sdio-pwrseq).
++ * Excluded by single-variable tests on HW 2026-12-10:
++ * wifi32k period, 500 ms post-power-on settle, WL_REG_ON
++ * polarity, firmware, hot reload, and the vqmmc declaration
++ * -- removing vqmmc-supply (see below) gave ios signal
++ * 3.30 V / 50 MHz / 4-bit / HS and CMD53 still read all-F
++ * (image a40d45b2). This round changes only max-frequency
++ * 50 MHz -> 25 MHz to test DAT sampling phase / signal
++ * integrity at the lower clock; cap-sd-highspeed and all
++ * other settings are deliberately kept unchanged.
++ */
++&sd_emmc_b {
++	status = "okay";
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	pinctrl-0 = <&sdio_pins>;
++	pinctrl-1 = <&sdio_clk_gate_pins>;
++	pinctrl-names = "default", "clk-gate";
++
++	bus-width = <4>;
++	cap-sd-highspeed;
++	max-frequency = <50000000>;
++	/* Vendor SD_EMMC_CLOCK core_phase = 3 (270 deg); mainline
++	 * hardcodes 180 deg. At 180 deg/50 MHz the first CMD53
++	 * chipid read returned 0xffffffff on HW, 25 MHz worked
++	 * (DAT sampling margin); align with vendor phase. */
++	amlogic,core-clock-phase = <270>;
++	non-removable;
++	disable-wp;
++
++	mmc-pwrseq = <&sdio_pwrseq>;
++	vmmc-supply = <&vddao_3v3>;
++	/* No vqmmc-supply: vendor sdio@ffe05000 declares none
++	 * (bus-width/cap-*-highspeed/max-frequency/non-removable/
++	 * disable-wp only, regulator_summary dummy-only on stock,
++	 * measured 2026-12-10). IO rail is board-fixed, software
++	 * does not declare a voltage, so mmc core initial signal
++	 * voltage stays at the 3.3 V default like stock. The
++	 * previous vqmmc = <&vddio_boot> fixed-1.8 V declaration
++	 * was copied from S400 (1.8 V + SDR104) and forced ios
++	 * signal voltage to 1.80 V (3.3 V set rejected by the
++	 * fixed regulator, mmc_set_initial_signal_voltage fell
++	 * back to 1.8 V); with that, the AP6212 enumerated via
++	 * CMD52 but brcmfmac first CMD53 chipid read returned
++	 * 0xffffffff. Align with vendor: declare nothing. */
++
++	wifi@1 {
++		reg = <1>;
++		compatible = "brcm,bcm4329-fmac";
++		/* TODO out-of-band irq, enable if in-band SDIO irq
++		 * proves unreliable:
++		 * interrupt-parent = <&gpio_intc>;
++		 * interrupts = <GPIOX_6 IRQ_TYPE_LEVEL_LOW>;
++		 */
++	};
++};
++
++/*
++ * NAND: vendor mtd_nand @0xffe07800, irq SPI 34 (0x22), pins
++ * BOOT_0..13 function nandflash, platforms bootloader+nandnormal
++ * both bch_mode "bch8_1k", timming_mode mode5, t_rea 20, t_rhoh 15,
++ * ce0/rb0, nandnormal plane_mode twoplane, chip_num 2 (?),
++ * fip_copies 4, fip_size 2M, bl_mode 1.
++ * Mainline meson-axg-nfc: ECC strength 8 only, step 512/1024 --
++ * bch8_1k maps to strength 8 / step 1024 exactly.
++ * Partitions per mtdparts (task spec); 2M-8M gap unnamed in
++ * mtdparts (presumably extra FIP copies) is left unpartitioned.
++ * All partitions read-only EXCEPT recovery (self-flash slot);
++ * NO nand-on-flash-bbt.
++ * TODO: nand-is-boot-medium + amlogic,boot-pages for the ROM
++ * pages at offset 0 (bootloader partition) -- deliberately
++ * omitted until raw-read ECC behaviour is observed; reading
++ * bootloader may show ECC errors without it, which is fine.
++ * ECC: stock amlnf driver (reverse-engineered 2026-12-10,
++ * xiaoya-re/nand-re.md) overrides DT bch8_1k for writesize
++ * <=2048 to BCH8 step512 strength8 bytes14 steps4 bch_mode1.
++ * CFG timing only (no bit26/27), info buffer 4 entries,
++ * normal pages CMD bit19 set with no seed command, physical
++ * OOB interleaved [2 user][14 ECC]x4, bad-block marker is
++ * physical OOB[0] != 0xff.
++ * Boot pages use short-mode+seed via nand-is-boot-medium
++ * (still omitted, see above).
++ */
++&nfc {
++	status = "okay";
++
++	nand@0 {
++		reg = <0>;
++		nand-rb = <0>;
++		nand-ecc-mode = "hw";
++		nand-ecc-strength = <8>;
++		nand-ecc-step-size = <512>;
++		/* Deliberately NO nand-on-flash-bbt: probe must not write. */
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "bootloader";
++				reg = <0x0000000 0x200000>;
++				read-only;
++			};
++
++			partition@800000 {
++				label = "tpl";
++				reg = <0x0800000 0x800000>;
++				read-only;
++			};
++
++			partition@1000000 {
++				label = "misc";
++				reg = <0x1000000 0x200000>;
++				read-only;
++			};
++
++			partition@1200000 {
++				label = "recovery";
++				reg = <0x1200000 0x1000000>;
++			};
++
++			partition@2200000 {
++				label = "boot";
++				reg = <0x2200000 0x0a00000>;
++				read-only;
++			};
++
++			partition@2c00000 {
++				label = "system";
++				reg = <0x2c00000 0xd400000>;
++				read-only;
++			};
++		};
++	};
++};
++
++/* Watchdog: vendor watchdog@0xffd0f0d0 meson-wdt, default_timeout
++ * 10s, xtal clock. Mainline node in meson-axg.dtsi (cbus
++ * watchdog@f0d0, meson-gxbb-wdt) is enabled by default and must
++ * STAY enabled: if U-Boot leaves the hardware WDT armed, only a
++ * probed driver can pet it (disabling the node would guarantee a
++ * reset loop). CONFIG_MESON_GXBB_WATCHDOG=y (built-in) +
++ * CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y make the watchdog core
++ * pet a bootloader-armed WDT until userspace takes over. */
++
++/* Audio blocks. Vendor pinmux:
++ *   tdma: X_12 sclk, X_13 fs, X_14 din (lane0 in), X_15 dout (lane1 out)
++ *   tdmb: no pinctrl referenced (unwired; dummy links only) -- disabled
++ *   tdmc: A_0 mclk, A_2 sclk, A_3 fs, A_4 dout (lane0), A_5 din (lane1)
++ *   pdm:  A_14 dclk, A_15 din0, A_16 din1 (4 mics, filter_mode=1)
++ *   spdif: A_20 out / A_19 in, vendor status disabled -- left disabled
++ */
++&pdm {
++	pinctrl-0 = <&pdm_dclk_a14_pins>, <&pdm_din0_pins>,
++		    <&pdm_din1_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
++&tdmif_c {
++	pinctrl-0 = <&tdmc_sclk_pins>, <&tdmc_fs_pins>,
++		    <&tdmc_dout0_pins>, <&tdmc_din1_pins>,
++		    <&mclk_c_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
++/* TDMA wired (X_12..15) but vendor codec is the dummy codec,
++ * format dsp_a -- purpose unknown (BT PCM? debug?). Enable the
++ * interface/formatters so it can be probed; no dai-link yet.
++ * TODO: identify what, if anything, is on TDMA. */
++&tdmif_a {
++	pinctrl-0 = <&tdma_sclk_pins>, <&tdma_fs_pins>,
++		    <&tdma_din0_pins>, <&tdma_dout1_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
++&frddr_a { status = "okay"; };
++&frddr_b { status = "okay"; };
++&frddr_c { status = "okay"; };
++&toddr_a { status = "okay"; };
++&toddr_b { status = "okay"; };
++&toddr_c { status = "okay"; };
++&tdmin_c { status = "okay"; };
++&tdmin_lb { status = "okay"; };
++&tdmout_c { status = "okay"; };
++/* tdmin_a/tdmout_a, tdmin_b/tdmout_b, tdmif_b: left disabled
++ * until TDMA/TDMB wiring purpose is known. */

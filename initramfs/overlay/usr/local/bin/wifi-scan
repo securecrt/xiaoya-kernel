@@ -1,0 +1,12 @@
+#!/bin/sh
+# Scan without associating (no iw in vendor rootfs; wpa_cli scan).
+# Requires wlan0 up; starts a scan-only supplicant if needed.
+ip link set wlan0 up 2>/dev/null
+if ! wpa_cli -p /tmp/wpa_ctrl ping >/dev/null 2>&1; then
+    echo "ctrl_interface=/tmp/wpa_ctrl" > /tmp/wpa-scan.conf
+    wpa_supplicant -B -Dnl80211 -iwlan0 -c/tmp/wpa-scan.conf || exit 1
+    sleep 1
+fi
+wpa_cli -p /tmp/wpa_ctrl scan
+sleep 4
+wpa_cli -p /tmp/wpa_ctrl scan_results

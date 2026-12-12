@@ -1,0 +1,28 @@
+#!/bin/sh
+# wifi-up [ssid] [psk] - load brcmfmac (if modular), bring wlan0 up,
+# optionally associate + DHCP. Firmware for BOTH chips is in
+# /lib/firmware/brcm/; brcmfmac picks by SDIO id.
+set -x
+chip-id
+if ! grep -q brcmfmac /proc/modules 2>/dev/null; then
+    modprobe brcmfmac 2>/dev/null || echo "modprobe failed (built-in? check dmesg | grep -i brcm)"
+fi
+sleep 1
+dmesg | grep -iE 'brcm|43430|43455|firmware' | tail -20
+ip link set wlan0 up || { echo "no wlan0 - see dmesg above"; exit 1; }
+ip link show wlan0
+if [ -n "$1" ]; then
+    cat > /tmp/wpa.conf <<EOF
+ctrl_interface=/tmp/wpa_ctrl
+network={
+    ssid="$1"
+    psk="$2"
+}
+EOF
+    wpa_supplicant -B -Dnl80211 -iwlan0 -c/tmp/wpa.conf
+    sleep 3
+    wpa_cli -p /tmp/wpa_ctrl status
+    udhcpc -i wlan0 -n -q -t 5
+    ip addr show wlan0
+    ip route
+fi

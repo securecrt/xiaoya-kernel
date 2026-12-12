@@ -1,0 +1,20 @@
+#!/bin/sh
+# DAPM mux routing for axg-sound-card. Muxes default to IN 0 /
+# OUT 0, which are unwired in the DTS audio-routing, so PCM open
+# fails with EINVAL ("no backend DAIs enabled") until set:
+#   playback: FRDDR_C OUT 2 -> TDMOUT_C IN 2 -> TDMC -> amp
+#             (aplay hw:0,2)
+#   capture:  PDM -> TODDR_A IN 4  (arecord hw:0,3, 4 mics)
+#   loopback: TDM_C Loopback -> TDMIN_LB IN 2 -> TODDR_B IN 6
+#             (arecord hw:0,4, 2ch playback reference for AEC)
+# TODDR_C (hw:0,5) is left unrouted/free.
+# Verified on HW 2026-12-11: PDM 16k/48k 4ch S32_LE, 440Hz
+# amp-test sine picked up at ~-52 dBFS on all 4 mics, loopback
+# digital silence + sine at -33 dBFS, both PCMs record at once.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+amixer -c 0 sset 'FRDDR_C SINK SEL' 'OUT 2' >/dev/null 2>&1 || true
+amixer -c 0 sset 'TDMOUT_C SRC SEL' 'IN 2' >/dev/null 2>&1 || true
+amixer -c 0 sset 'TODDR_A SRC SEL' 'IN 4' >/dev/null 2>&1 || true
+amixer -c 0 sset 'TDMIN_LB SRC SEL' 'IN 2' >/dev/null 2>&1 || true
+amixer -c 0 sset 'TODDR_B SRC SEL' 'IN 6' >/dev/null 2>&1 || true
+exit 0

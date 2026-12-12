@@ -1,0 +1,2 @@
+# Xiaoya Mini USB-TTL serial (CH340 1a86:7523): world rw + stable symlink
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", MODE="0666", SYMLINK+="xiaoya-serial"

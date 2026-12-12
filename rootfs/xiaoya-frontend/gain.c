@@ -1,0 +1,36 @@
+/* gain.c - see gain.h. One-shot 0.4 FS peak normalisation
+ * at wake, frozen between wakes; no continuous AGC. */
+#include "gain.h"
+#include <math.h>
+
+void gain_init(gain_t *g, double init_db)
+{
+    g->gain_db = init_db;
+    g->gain_lin = pow(10.0, init_db / 20.0);
+    g->wake_peak = 0;
+    g->updates = 0;
+}
+
+double gain_wake_update(gain_t *g, double peak_fs)
+{
+    if (!(peak_fs > 0.0)) return 0.0;   /* also rejects NaN */
+    double want = GAIN_TARGET_FS / peak_fs;
+    if (want < GAIN_MIN_LIN) want = GAIN_MIN_LIN;
+    if (want > GAIN_MAX_LIN) want = GAIN_MAX_LIN;
+    double old_db = g->gain_db;
+    g->gain_lin = want;
+    g->gain_db = 20.0 * log10(want);
+    g->wake_peak = peak_fs;
+    g->updates++;
+    return g->gain_db - old_db;
+}
+
+double gain_manual_update(gain_t *g, double peak_fs,
+                          double floor_db, double margin_db)
+{
+    if (g->updates > 0) return 0.0;  /* wake already set it */
+    if (!(peak_fs > 0.0)) return 0.0;
+    double peak_bf_db = 20.0 * log10(peak_fs) + g->gain_db;
+    if (!(peak_bf_db > floor_db + margin_db)) return 0.0;
+    return gain_wake_update(g, peak_fs);
+}

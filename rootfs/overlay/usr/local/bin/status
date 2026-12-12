@@ -1,0 +1,38 @@
+#!/bin/sh
+# status: one-screen system summary. Read-only.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+set +e
+echo "== xiaoya status =="
+echo "kernel : $(uname -a)"
+echo "date   : $(date 2>/dev/null) (UTC $(date -u +%H:%M:%S 2>/dev/null))"
+if [ -f /run/dhcp-lease ]; then echo "dhcp   : $(grep -E '^(ip|lease|router)=' /run/dhcp-lease 2>/dev/null | tr '\n' ' ')"; else echo "dhcp   : no lease recorded yet"; fi
+echo "ntpd   : $([ -f /run/ntpd.pid ] && kill -0 $(cat /run/ntpd.pid 2>/dev/null) 2>/dev/null && echo running || echo not-running)"
+echo "uptime :$(uptime 2>/dev/null | sed 's/.*up/up/')"
+echo "mem    : $(grep MemTotal /proc/meminfo 2>/dev/null) / $(grep MemAvailable /proc/meminfo 2>/dev/null)"
+echo "root   : $(grep ' / ' /proc/mounts 2>/dev/null)"
+echo "-- network --"
+ip addr show wlan0 2>/dev/null | grep -E 'inet |link/ether' || echo "wlan0: no address"
+echo "carrier: $(cat /sys/class/net/wlan0/carrier 2>/dev/null || echo '?')"
+wpa_cli -p /run/wpa_supplicant status 2>/dev/null | grep -E 'wpa_state|ssid=' || echo "wpa_cli: no ctrl socket (adopted initramfs supplicant?)"
+ip route 2>/dev/null | head -3
+echo "-- nfs --"
+grep -E ' nfs | nfs4 ' /proc/mounts 2>/dev/null || echo "no NFS mounts"
+echo "-- audio --"
+cat /proc/asound/cards 2>/dev/null || echo "no ALSA cards"
+cat /proc/asound/pcm 2>/dev/null
+echo "volume : $(volume get 2>/dev/null || echo 'n/a')"
+echo "-- led --"
+led get 2>/dev/null || echo "led n/a"
+echo "-- thermal --"
+found=0
+for z in /sys/class/thermal/thermal_zone*; do
+    [ -e "$z/temp" ] || continue
+    echo "$(cat "$z/type" 2>/dev/null): $(( $(cat "$z/temp") / 1000 ))C"; found=1
+done
+for h in /sys/class/hwmon/hwmon*/temp*_input; do
+    [ -e "$h" ] || continue
+    echo "$h: $(( $(cat "$h") / 1000 ))C"; found=1
+done
+[ "$found" = 0 ] && echo "no thermal sensors exposed (verified empty on HW 2026-12-10)"
+echo "-- mtd (read-only) --"
+cat /proc/mtd 2>/dev/null

@@ -1,0 +1,174 @@
+iio: adc: meson_saradc: fix BL30 lock order
+
+Wait for BL30_BUSY to clear before setting KERNEL_BUSY,
+matching the vendor handshake. The old order deadlocked
+with BL30 and left KERNEL_BUSY set on timeout, wedging
+the shared SAR ADC under fast adc-keys polling.
+
+Also drop the sample timeout to 10ms with one retry
+after restoring ADC_EN, and make hw_disable leave the
+hardware alone when BL30 owns the ADC.
+
+--- a/drivers/iio/adc/meson_saradc.c
++++ b/drivers/iio/adc/meson_saradc.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2017 Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+  */
+ 
++#include <asm/barrier.h>
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+@@ -169,7 +170,7 @@
+ 	#define MESON_SAR_ADC_REG13_12BIT_CALIBRATION_MASK	GENMASK(13, 8)
+ 
+ #define MESON_SAR_ADC_MAX_FIFO_SIZE				32
+-#define MESON_SAR_ADC_TIMEOUT					100 /* ms */
++#define MESON_SAR_ADC_TIMEOUT					10 /* ms */
+ #define MESON_SAR_ADC_VOLTAGE_AND_TEMP_CHANNEL			6
+ #define MESON_SAR_ADC_VOLTAGE_AND_MUX_CHANNEL			7
+ #define MESON_SAR_ADC_TEMP_OFFSET				27
+@@ -584,24 +585,45 @@
+ 
+ 	mutex_lock(&priv->lock);
+ 
+-	if (priv->param->has_bl30_integration) {
+-		/* prevent BL30 from using the SAR ADC while we are using it */
+-		regmap_set_bits(priv->regmap, MESON_SAR_ADC_DELAY,
+-				MESON_SAR_ADC_DELAY_KERNEL_BUSY);
++	if (!priv->param->has_bl30_integration)
++		return 0;
+ 
+-		udelay(1);
++	/*
++	 * BL30 shares the SAR ADC. The vendor handshake order matters:
++	 * wait for BL30_BUSY to clear *before* setting KERNEL_BUSY.
++	 * Setting KERNEL_BUSY first makes BL30 and the kernel wait on
++	 * each other, and the old timeout path left KERNEL_BUSY set,
++	 * permanently wedging the ADC (observed on axg_s420_v1 when
++	 * adc-keys polling was raised from 500ms to 50ms).
++	 *
++	 * On failure this function releases the mutex and leaves
++	 * KERNEL_BUSY clear, so callers must not call unlock.
++	 */
++	ret = regmap_read_poll_timeout_atomic(priv->regmap, MESON_SAR_ADC_DELAY, val,
++					      !(val & MESON_SAR_ADC_DELAY_BL30_BUSY),
++					      1, 10000);
++	if (ret) {
++		mutex_unlock(&priv->lock);
++		return ret;
++	}
+ 
+-		/*
+-		 * wait until BL30 releases it's lock (so we can use the SAR
+-		 * ADC)
+-		 */
+-		ret = regmap_read_poll_timeout_atomic(priv->regmap, MESON_SAR_ADC_DELAY, val,
+-						      !(val & MESON_SAR_ADC_DELAY_BL30_BUSY),
+-						      1, 10000);
+-		if (ret) {
+-			mutex_unlock(&priv->lock);
+-			return ret;
+-		}
++	/* prevent BL30 from using the SAR ADC while we are using it */
++	regmap_set_bits(priv->regmap, MESON_SAR_ADC_DELAY,
++			MESON_SAR_ADC_DELAY_KERNEL_BUSY);
++	dsb(sy);
++	udelay(1);
++
++	/*
++	 * BL30 may have claimed the ADC between the poll above and
++	 * setting KERNEL_BUSY. If so, back off cleanly and let the
++	 * caller retry on its next poll instead of deadlocking.
++	 */
++	regmap_read(priv->regmap, MESON_SAR_ADC_DELAY, &val);
++	if (val & MESON_SAR_ADC_DELAY_BL30_BUSY) {
++		regmap_clear_bits(priv->regmap, MESON_SAR_ADC_DELAY,
++				  MESON_SAR_ADC_DELAY_KERNEL_BUSY);
++		mutex_unlock(&priv->lock);
++		return -ETIMEDOUT;
+ 	}
+ 
+ 	return 0;
+@@ -640,7 +662,7 @@
+ {
+ 	struct meson_sar_adc_priv *priv = iio_priv(indio_dev);
+ 	struct device *dev = indio_dev->dev.parent;
+-	int ret;
++	int attempt, ret;
+ 
+ 	if (chan->type == IIO_TEMP && !priv->temperature_sensor_calibrated)
+ 		return -ENOTSUPP;
+@@ -649,16 +671,36 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	/* clear the FIFO to make sure we're not reading old values */
+-	meson_sar_adc_clear_fifo(indio_dev);
++	/*
++	 * BL30 can still steal the ADC mid-conversion (it clears
++	 * ADC_EN), in which case no FIFO interrupt arrives. Stop the
++	 * engine, restore ADC_EN and retry once under the same lock;
++	 * a second timeout is reported and adc-keys retries on its
++	 * next poll.
++	 */
++	for (attempt = 0; attempt < 2; attempt++) {
++		/* clear the FIFO to make sure we're not reading old values */
++		meson_sar_adc_clear_fifo(indio_dev);
++
++		meson_sar_adc_set_averaging(indio_dev, chan, avg_mode,
++					    avg_samples);
+ 
+-	meson_sar_adc_set_averaging(indio_dev, chan, avg_mode, avg_samples);
++		meson_sar_adc_enable_channel(indio_dev, chan);
+ 
+-	meson_sar_adc_enable_channel(indio_dev, chan);
++		regmap_set_bits(priv->regmap, MESON_SAR_ADC_REG3,
++				MESON_SAR_ADC_REG3_ADC_EN);
+ 
+-	meson_sar_adc_start_sample_engine(indio_dev);
+-	ret = meson_sar_adc_read_raw_sample(indio_dev, chan, val);
+-	meson_sar_adc_stop_sample_engine(indio_dev);
++		meson_sar_adc_start_sample_engine(indio_dev);
++		ret = meson_sar_adc_read_raw_sample(indio_dev, chan, val);
++		meson_sar_adc_stop_sample_engine(indio_dev);
++
++		if (ret != -ETIMEDOUT)
++			break;
++
++		if (attempt == 0)
++			dev_warn(dev,
++				 "sample timed out, retrying once\n");
++	}
+ 
+ 	meson_sar_adc_unlock(indio_dev);
+ 
+@@ -1097,12 +1139,15 @@
+ 	int ret;
+ 
+ 	/*
+-	 * If taking the lock fails we have to assume that BL30 is broken. The
+-	 * best we can do then is to release the resources anyhow.
++	 * If BL30 owns the ADC we must not touch the clocks, ADC_EN
++	 * or regulator underneath it (vendor behaviour); the failed
++	 * lock leaves no state behind, so just log and return.
+ 	 */
+ 	ret = meson_sar_adc_lock(indio_dev);
+-	if (ret)
++	if (ret) {
+ 		dev_err(indio_dev->dev.parent, "Failed to lock ADC (%pE)\n", ERR_PTR(ret));
++		return;
++	}
+ 
+ 	clk_disable_unprepare(priv->adc_clk);
+ 
+@@ -1113,8 +1158,7 @@
+ 
+ 	regulator_disable(priv->vref);
+ 
+-	if (!ret)
+-		meson_sar_adc_unlock(indio_dev);
++	meson_sar_adc_unlock(indio_dev);
+ }
+ 
+ static irqreturn_t meson_sar_adc_irq(int irq, void *data)
