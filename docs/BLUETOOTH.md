@@ -1,4 +1,11 @@
-# Bluetooth A2DP speaker (2026-12-12, working)
+# Bluetooth A2DP speaker (2026-12-12, disabled)
+
+> Status 2026-12-12: Bluetooth temporarily disabled.
+> Enabling it degraded Wi-Fi (packet loss, stalls), so
+> the DTS max-speed change is reverted and the feature
+> stays off. BlueZ configs and this document are kept
+> for a later retry; do not re-enable until Wi-Fi/BT
+> coexistence is understood.
 
 The speaker works as a Bluetooth A2DP sink named `xiaoya`:
 pair from a phone/PC, select it as output, music plays.

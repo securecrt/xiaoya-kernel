@@ -456,7 +456,7 @@
  * BSA on /dev/ttyS1. BT reset: bt-dev gpio_reset = <periphs 68 0>
  * = GPIOX_21 (== S400 BT shutdown-gpios, ACTIVE_HIGH).
  * TODO: chip variant (43438 vs 4345C0) follows the Wi-Fi chip ID;
- * compatible below is the 6212 assumption. max-speed 921600 (no max-speed = hci_bcm stays 115200, A2DP starves) --
+ * compatible below is the 6212 assumption. max-speed unknown --
  * vendor DTB gives no baud; hci_bcm default applies.
  */
 &uart_A {
@@ -467,7 +467,6 @@
 
 	bluetooth {
 		compatible = "brcm,bcm43438-bt";
-		max-speed = <921600>;
 		shutdown-gpios = <&gpio GPIOX_21 GPIO_ACTIVE_HIGH>;
 		clocks = <&wifi32k>;
 		clock-names = "lpo";
