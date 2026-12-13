@@ -20,6 +20,7 @@ void ipc_init(ipc_t *ipc, ipc_sherpa_cb sherpa_cb,
     ipc->listen_fd = -1;
     ipc->client_fd = -1;
     ipc->mode = IPC_MODE_IDLE;
+    ipc->volume_raw = 220;
     ipc->sherpa_cb = sherpa_cb;
     ipc->sherpa_ctx = sherpa_ctx;
 }
@@ -222,6 +223,19 @@ static void ipc_handle_control(ipc_t *ipc, const uint8_t *payload, uint16_t len)
             int n = snprintf(ack, sizeof ack,
                 "{\"cmd\":\"set_mode\",\"mode\":\"%s\",\"ok\":true}",
                 ipc_mode_names[mode]);
+            ipc_enqueue(ipc, IPC_ACK, ack, (uint16_t)n);
+        }
+    } else if (strstr(buf, "\"set_volume\"")) {
+        const char *p = strstr(buf, "\"raw\":");
+        if (p) {
+            int raw = atoi(p + 6);
+            if (raw < 0) raw = 0;
+            if (raw > 255) raw = 255;
+            ipc->volume_raw = raw;
+            fe_log("IPC_VOLUME raw=%d rel_db=%.1f", raw, (raw - 220) * 0.5);
+            char ack[96];
+            int n = snprintf(ack, sizeof ack,
+                "{\"cmd\":\"set_volume\",\"raw\":%d,\"ok\":true}", raw);
             ipc_enqueue(ipc, IPC_ACK, ack, (uint16_t)n);
         }
     } else if (strstr(buf, "\"set_sherpa_confirm\"")) {

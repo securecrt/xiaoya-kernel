@@ -857,7 +857,13 @@ int frontend_run(const frontend_config_t *cfg)
                                               ref_frame, NULL);
         aec_mc_ref_update(&aec, ref_rms_db);
         int aec_ran = 0, ns_ran = 0;
-        aec_mc_process(&aec, ch_frame, ref_frame, aec_gain, ref_gain,
+        /* Scale AEC reference by AD82584F hardware volume (0.5 dB/step,
+         * 220 = 0 dB baseline) since pcmC0D4c loopback is pre-amp:
+         * keeps the effective echo path invariant across mid-session
+         * volume changes so Speex AEC never emits anti-echo. */
+        double eff_ref_gain = ref_gain *
+            pow(10.0, (ipc.volume_raw - 220) * 0.5 / 20.0);
+        aec_mc_process(&aec, ch_frame, ref_frame, aec_gain, eff_ref_gain,
                        ref_rms_db, raw_rms_db, clean_ch, raw_ch,
                        ref_dly, &aec_ran, &ns_ran);
         if (beam_frame(&beam, clean_ch, FRAME, mono)) {

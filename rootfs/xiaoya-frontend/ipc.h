@@ -46,6 +46,7 @@ struct ipc {
     void *sherpa_ctx;
     ipc_sherpa_cb record_cb;   /* wake auto-record switch */
     void *record_ctx;
+    int volume_raw;            /* AD82584F Master raw volume (0..255, 0.5 dB/step; 220=0dB ref) */
 };
 
 /* 1 Hz pipeline telemetry for the admin UI debug panel: the
