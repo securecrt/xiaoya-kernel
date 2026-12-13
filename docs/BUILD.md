@@ -1,15 +1,17 @@
 # 小雅构建手册（BUILD.md）
 
-> 更正（2026-12-11）：用户明确从未要求“魔镜魔镜”，且当初目标就是 microWakeWord 精简（训练花了一小时）；sherpa 两级确认是助手叠加。现已移除魔镜魔镜与 sherpa，纯 mww 直通、单唤醒词“小雅小雅”。下文涉及两者的内容为历史记录，不再是现行设计。
-
+> **最新架构更正（2026-12-12 / 2026-12-13）**：
+> 1. 音箱已切为**完全本地 UBI NAND 启动**（`xiaoya_root=ubi`，`/` = `ubi0:rootfs` 可写 `ubifs`，`/data` = `ubi0:data` 持久化配置，不再依赖 NFS）。新刷机规矩：`mtd3`（recovery）保留为纯 ramdisk 救砖保命符（非必要不再刷），新内核（≤10MiB）直接刷 **`mtd4`（boot）** 并 `nanddump` 回读校验，重启使用 `/usr/local/bin/reboot`。详见 `PROGRESS-2026-12-12.md`。
+> 2. 唤醒为**纯 microWakeWord 8 波束直通、单唤醒词「小雅小雅」**（`build-xiaoya-frontend.sh` 不链接 sherpa，且 `libtensorflowlite_c.so` 已常驻 `rootfs/overlay/usr/local/lib/wake/`）；音乐播放已改为**音箱本地 MP4/AAC 解封装 + `faad` + 重采样**（非 `/stream.pcm`）。
+> 3. 2026-12-13 完成全栈审计与 Batch 1 稳定性/CPU 加固，详见 `PROGRESS-2026-12-13.md`。
 
 晓雅 Mini（axg_s420_v1 / Amlogic A113X / 256MB RAM / 256MiB NAND）完全自有系统：
 主线 Linux 7.3.8 + 自制 rootfs + 开源唤醒 + Gemini Live + 音乐。原厂只剩硬件。
 本文是总构建手册：环境、源码位置、一步步命令、产物、刷机护栏、常见故障。
-所有命令与现有脚本实际一致（2026-12-11 核对）。不含任何密钥/Wi-Fi 密码。
+不含任何密钥/Wi-Fi 密码。
 
 相关文档索引：
-- 任务清单：`TASKS.md`；进度：`PROGRESS-2026-12-10.md`、`PROGRESS-2026-12-11.md`
+- 任务清单：`TASKS.md`；进度：`PROGRESS-2026-12-10.md`、`PROGRESS-2026-12-11.md`、`PROGRESS-2026-12-12.md`、`PROGRESS-2026-12-13.md`
 - 唤醒评估：`WAKE-EVAL.md`；唤醒 IPC/AEC 设计：`WAKE-IPC-AEC.md`
 - AEC 评估：`AEC-EVAL.md`；功放增益逆向：`AMP-GAIN-RE.md`
 - 音乐计划：`MUSIC-PLAN.md`；microWakeWord 集成：`MWW-INTEGRATION.md`
