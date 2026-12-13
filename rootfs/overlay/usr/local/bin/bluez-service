@@ -7,6 +7,7 @@ case "$1" in
 start)
   # Release BT_REG_ON hold-low before rebinding.
   [ -f /tmp/bt-power-off.pid ] && kill $(cat /tmp/bt-power-off.pid) 2>/dev/null
+  killall bt-power-off 2>/dev/null
   rm -f /tmp/bt-power-off.pid
   # Rebind serdev driver if a previous stop unbound it to cut
   # BT_REG_ON power; wait for hci0, then rfkill-unblock.
@@ -84,6 +85,7 @@ stop)
   # gpio68=1), so hold BT_REG_ON low explicitly. Source:
   # rootfs/bluez/btreg.c, static binary bt-power-off.
   if [ -x /usr/local/bin/bt-power-off ]; then
+    killall bt-power-off 2>/dev/null
     /usr/local/bin/bt-power-off hold > /tmp/bt-power-off.log 2>&1 &
     echo $! > /tmp/bt-power-off.pid
   fi
