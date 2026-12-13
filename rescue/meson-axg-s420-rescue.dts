@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Xiaoya rescue DTB: the main board DTS with boot and misc made
+ * writable, so the recovery rescue system can repair the boot
+ * partition and clear/set the misc BOOTSTATE flag.
+ * Operator decision 2026-12-12. bootloader and tpl stay
+ * read-only: writing them risks an unrecoverable brick and is
+ * never needed. The main-system DTB is unchanged.
+ */
+
+#include "meson-axg-s420.dts"
+
+&nfc {
+	nand@0 {
+		partitions {
+			/* misc: BOOTSTATE trigger flag */
+			partition@1000000 {
+				/delete-property/ read-only;
+			};
+			/* boot: main-system kernel image */
+			partition@2200000 {
+				/delete-property/ read-only;
+			};
+		};
+	};
+};

@@ -1,0 +1,64 @@
+#!/bin/sh
+# Xiaoya rescue initramfs init (recovery partition).
+# RAM-resident only: never switch_root, never mounts NFS/UBI,
+# never writes NAND on its own. Brings up Wi-Fi + SSH and gives a
+# serial shell; flashing is a manual, explicit operator action
+# with the mtd-utils tools in /usr/sbin.
+
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export TERM=vt100
+export PS1='xiaoya-rescue# '
+set +e  # PID 1 must never exit on a helper failure
+echo "[rescue] init start"
+
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /dev/pts /dev/shm /tmp /run /mnt
+mount -t devpts devpts /dev/pts
+mount -t tmpfs  tmpfs  /dev/shm
+mount -t tmpfs  tmpfs  /tmp
+mount -t tmpfs  tmpfs  /run
+
+hostname xiaoya-rescue
+dmesg -n 7 2>/dev/null
+
+echo
+echo "=============================================================="
+echo " Xiaoya rescue (RAM-boot, NAND untouched until you flash)"
+echo "=============================================================="
+echo "kernel : $(uname -a)"
+echo "cmdline: $(cat /proc/cmdline)"
+echo "mem    : $(grep MemTotal /proc/meminfo)"
+echo
+echo "--- /proc/mtd ---"
+cat /proc/mtd 2>/dev/null || echo "(no MTD - NAND driver/DT problem)"
+echo
+echo "--- SDIO chip ---"
+chip-id
+echo
+echo "--- loading Wi-Fi module ---"
+# roamoff=1: single fixed AP at home; firmware roaming scans
+# stall the SDIO link for seconds (measured 2026-12-12).
+if modprobe brcmfmac roamoff=1 2>/dev/null; then
+    echo "modprobe brcmfmac ok"
+else
+    echo "modprobe brcmfmac FAILED (see dmesg)"
+fi
+echo
+echo "--- wifi + ssh (background, logs /tmp/wifi-auto.log /tmp/ssh-auto.log) ---"
+wifi-auto >/dev/null 2>&1 &
+ssh-auto >/dev/null 2>&1 &
+echo "helpers: mtd-info | wifi-scan | wifi-up | chip-id | reboot | poweroff"
+echo "mtd tools: flash_erase nandwrite nanddump mtdinfo mtd_debug"
+echo "           ubiattach ubidetach ubinfo ubimkvol ubirmvol"
+echo "           ubiupdatevol ubiformat ubinize mkfs.ubifs"
+echo
+
+trap '' INT
+while true; do
+    setsid sh -c 'exec sh </dev/console >/dev/console 2>&1'
+    echo "shell exited, respawning in 1s..."
+    sleep 1
+done

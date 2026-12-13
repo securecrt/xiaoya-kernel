@@ -1,0 +1,18 @@
+#!/bin/sh
+# ssh-auto (rescue): dropbear after wifi-auto brings wlan0 up.
+# Passwordless root login: empty root password + dropbear -B,
+# so ssh root@<ip> goes straight in from any machine, no key,
+# no password (operator decision 2026-12-12). Rescue is
+# LAN-only and the serial console is passwordless root anyway.
+exec >>/tmp/ssh-auto.log 2>&1
+echo "ssh-auto: start $(date)"
+i=0
+while [ $i -lt 60 ]; do
+    ip addr show wlan0 2>/dev/null | grep -q "inet " && break
+    sleep 1; i=$((i+1))
+done
+mkdir -p /tmp/dropbear
+[ -f /tmp/dropbear/hostkey ] || dropbearkey -t ed25519 -f /tmp/dropbear/hostkey
+dropbear -B -r /tmp/dropbear/hostkey -p 22
+echo "ssh-auto: dropbear started rc=$?"
+ip addr show wlan0
