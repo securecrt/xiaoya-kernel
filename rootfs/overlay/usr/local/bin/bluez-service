@@ -5,17 +5,21 @@ export ALSA_CONFIG_PATH=$B/asound.conf
 export ALSA_PLUGIN_DIR=$R/usr/lib/alsa-lib
 case "$1" in
 start)
-  # Release BT_REG_ON hold-low before rebinding.
+  # Release BT_REG_ON hold-low before loading/rebinding.
   [ -f /tmp/bt-power-off.pid ] && kill $(cat /tmp/bt-power-off.pid) 2>/dev/null
   killall bt-power-off 2>/dev/null
   rm -f /tmp/bt-power-off.pid
+  # Load hci_uart on demand if boot skipped it (BT disabled at boot).
+  if [ ! -d /sys/bus/serial/drivers/hci_uart_bcm ]; then
+    modprobe hci_uart 2>/dev/null
+  fi
   # Rebind serdev driver if a previous stop unbound it to cut
   # BT_REG_ON power; wait for hci0, then rfkill-unblock.
   if [ ! -e /sys/bus/serial/devices/serial0-0/driver ]; then
     echo serial0-0 > /sys/bus/serial/drivers/hci_uart_bcm/bind 2>/dev/null
-    i=0; while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 10 ]; do
-      sleep 1; i=$((i+1)); done
   fi
+  i=0; while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 10 ]; do
+    sleep 1; i=$((i+1)); done
   for d in /sys/class/rfkill/*; do
     [ "$(cat $d/type 2>/dev/null)" = bluetooth ] && echo 0 > $d/soft
   done

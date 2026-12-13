@@ -92,26 +92,28 @@ fi
 
 # --- modules (no-op if already loaded by initramfs) ---
 # leds-is31fl32xx builtin, cap11xx disabled in DT: no modprobe.
-for m in brcmfmac hci_uart; do
-    # roamoff=1: no firmware roaming (see initramfs init note)
-    if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
-    if modprobe "$m" "$@"; then
-        echo "[rootfs-init] modprobe $m ok"
-    else
-        echo "[rootfs-init] modprobe $m FAILED (see dmesg above)"
-    fi
-done
+# roamoff=1: no firmware roaming (prevents SDIO stalls).
+if modprobe brcmfmac roamoff=1; then
+    echo "[rootfs-init] modprobe brcmfmac ok"
+else
+    echo "[rootfs-init] modprobe brcmfmac FAILED (see dmesg above)"
+fi
 
-# Bluetooth is temporarily disabled by default: the combo chip
-# BT core degrades WiFi. Unless config explicitly enables it,
-# cut BT_REG_ON power after ai-service has had a chance to
-# start (also covers any autostart). Web switch rebinds.
-( sleep 8
-  if grep -A2 '"bluetooth"' /etc/xiaoya/config.json 2>/dev/null | grep -q '"enabled": *true'; then
-    echo "bluetooth enabled in config, leaving on"
-  else
-    bluez-service stop
-  fi ) >/tmp/bluez-init.log 2>&1 &
+# Bluetooth is disabled by default (combo chip BT core degrades WiFi
+# and BCM43430A1.hcd UART upload takes ~3.7s at 115200 baud). Only
+# load hci_uart at boot if config explicitly enables Bluetooth;
+# otherwise hold BT_REG_ON low now and let bluez-service start load
+# hci_uart on demand when toggled from the web UI.
+if grep -A2 '"bluetooth"' /etc/xiaoya/config.json 2>/dev/null | grep -q '"enabled": *true'; then
+    if modprobe hci_uart; then
+        echo "[rootfs-init] modprobe hci_uart ok (bluetooth enabled)"
+    else
+        echo "[rootfs-init] modprobe hci_uart FAILED (see dmesg above)"
+    fi
+else
+    ( bt-power-off hold >/dev/null 2>&1 & echo $! > /tmp/bt-power-off.pid )
+    echo "[rootfs-init] bluetooth disabled at boot (hci_uart skipped, BT_REG_ON held low)"
+fi
 
 # --- CPU frequency: schedutil once cpufreq appears (needs
 # COMMON_CLK_SCPI kernel; no-op on kernels without cpufreq) ---
@@ -134,8 +136,15 @@ echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
 # + failure-isolated like every helper; waits for Wi-Fi/DHCP itself.
 ( time-sync ) >/dev/null 2>&1 &
 ( ssh-auto ) >/dev/null 2>&1 &
-( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
-  audio-route; echo "audio-route done" ) >/tmp/audio-route.log 2>&1 &
+# Event-driven audio -> frontend -> ai startup (no fixed sleep 2 / sleep 5).
+( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 150 ]; do usleep 100000 2>/dev/null || sleep 1; i=$((i+1)); done
+  audio-route; echo "audio-route done"
+  if grep -q '"frontend_mode": *"turen"' /etc/xiaoya/config.json 2>/dev/null; then
+      turen-service start
+  else
+      xiaoya-frontend-service start
+  fi
+) >/tmp/frontend-init.log 2>&1 &
 ( i=0; while [ ! -d /sys/class/leds ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
   # Kernel pattern trigger has been spinning since probe;
   # let it run while services come up, then take over.
@@ -145,20 +154,9 @@ echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
   done
   led all 12; echo "led kernel pattern stopped, dim 12" ) >/tmp/led.log 2>&1 &
 
-# xiaoya-frontend: VAD-gated sherpa-onnx keyword spotting (transition
-# scheme, WAKE-EVAL.md). Background + supervisor-respawned,
-# failure-isolated; owns hw:0,3 (xiaoya-frontend-service stop hands capture
-# back to mic-vad; stop that before mic-test). Crash-loop falls
-# back to mic-vad-service automatically. Log /tmp/xiaoya-frontend.log.
-# Model load takes a few seconds after start.
-( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
-  sleep 2; if grep -q '"frontend_mode": *"turen"' /etc/xiaoya/config.json 2>/dev/null; then turen-service start; else xiaoya-frontend-service start; fi ) >/tmp/frontend-init.log 2>&1 &
-
-# xiaoya-ai: Gemini Live conversation; wake/mic via xiaoya-frontend
-# socket. Failure-isolated supervisor; web admin on :8080.
-# Enabled 2026-12-11: AD82584F invert=1 kernel verified on
-# hardware (Master 228/Ch 231, stock 120..220 scale, config 170).
-( sleep 5; ai-service start ) >/tmp/ai-init.log 2>&1 &
+# xiaoya-ai: start as soon as xiaoya-frontend socket is ready (or after 8s fallback).
+( i=0; while [ ! -S /run/xiaoya-audio.sock ] && [ $i -lt 80 ]; do usleep 100000 2>/dev/null || sleep 1; i=$((i+1)); done
+  ai-service start ) >/tmp/ai-init.log 2>&1 &
 
 # --- user programs on the data volume -------------------------
 # /data/xiaoya/bin: user binaries/scripts, on PATH for login
