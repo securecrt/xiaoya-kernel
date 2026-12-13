@@ -58,26 +58,17 @@ ln -sf ../bin/busybox "$STAGE/sbin/init"  # fallback only; /init is real init
 
 # --- vendor tools ---
 if [ "$SLIM_UBI" = "1" ]; then
-    echo "initramfs mode: SLIM_UBI (production boot: busybox + ubiattach + kmod + fw + modules)"
+    echo "initramfs mode: SLIM_UBI (production UBI mount-only: busybox + ubiattach)"
     cp -a --no-preserve=ownership "$R/usr/sbin/ubiattach" "$STAGE/usr/sbin/ubiattach"
-    cp -a --no-preserve=ownership "$R/usr/bin/kmod"       "$STAGE/usr/bin/kmod"
-    for a in modprobe insmod rmmod lsmod depmod modinfo; do
-        ln -sf ../usr/bin/kmod "$STAGE/sbin/$a"
-        ln -sf kmod "$STAGE/usr/bin/$a"
-    done
 
-    # Minimal glibc + kmod/ubiattach closure (verified via readelf -d NEEDED)
-    for l in ld-2.23.so libc-2.23.so libpthread-2.23.so; do
+    # Minimal glibc closure for ubiattach (verified via readelf -d NEEDED: libc.so.6 only)
+    for l in ld-2.23.so libc-2.23.so; do
         cp -a --no-preserve=ownership "$R/lib/$l" "$STAGE/lib/$l"
     done
     ln -sf ld-2.23.so         "$STAGE/lib/ld-linux-aarch64.so.1"
     ln -sf libc-2.23.so       "$STAGE/lib/libc.so.6"
-    ln -sf libpthread-2.23.so "$STAGE/lib/libpthread.so.0"
     ln -sf lib                "$STAGE/lib64"
-    cp -a --no-preserve=ownership "$R/usr/lib/libz.so.1.2.11" "$R/usr/lib/liblzma.so.5.2.3" "$STAGE/usr/lib/"
-    ln -sf libz.so.1.2.11    "$STAGE/usr/lib/libz.so.1"
-    ln -sf liblzma.so.5.2.3  "$STAGE/usr/lib/liblzma.so.5"
-    printf '/lib\n/usr/lib\n' > "$STAGE/etc/ld.so.conf"
+    printf '/lib\n' > "$STAGE/etc/ld.so.conf"
 else
     # Full M1 dev/rescue set (MTD + wifi + audio + debug)
     cp -a --no-preserve=ownership "$R/bin/dmesg"            "$STAGE/bin/dmesg"
@@ -131,11 +122,8 @@ else
     cp -a --no-preserve=ownership "$R/usr/share/alsa/alsa.conf" "$STAGE/usr/share/alsa/alsa.conf"
 fi
 
-# --- firmware: AP6212/BCM43438 only (SDIO 0xa9a6 confirmed on
-# stock 2026-12-10; AP6255/43455 set dropped to shrink image) ---
-# HARD GUARD: brcmfmac firmware must be the proven Cypress
-# build; the vendor dhd firmware does not work under brcmfmac
-# and silently poisoned packages on 2026-12-12.
+# --- firmware (dev/rescue mode only; SLIM_UBI loads Wi-Fi/BT from rootfs) ---
+if [ "$SLIM_UBI" != "1" ]; then
 for spec in \
   "brcmfmac43430-sdio.bin 93f3c40c94340c29a40714cb04e3e89974870fcae42a844b8a4544750159f40d" \
   "brcmfmac43430-sdio.txt 8ddfc45542eabd926336c77ea09262cc91eb53c34a386e057d3dfbc4e9015436" \
@@ -156,6 +144,7 @@ done
 # Without it Wi-Fi falls back to the restrictive world domain.
 cp -a --no-preserve=ownership firmware/regulatory.db \
     firmware/regulatory.db.p7s "$STAGE/lib/firmware/"
+fi
 
 # --- overlay: /init, helpers, /etc ---
 if [ "$SLIM_UBI" = "1" ]; then
@@ -230,8 +219,8 @@ else
 fi
 fi
 
-# --- optional kernel modules ---
-if [ -n "${MODULES_DIR:-}" ]; then
+# --- optional kernel modules (dev/rescue mode only; SLIM_UBI loads from rootfs) ---
+if [ "$SLIM_UBI" != "1" ] && [ -n "${MODULES_DIR:-}" ]; then
     echo "injecting modules from $MODULES_DIR"
     mkdir -p "$STAGE/lib/modules"
     cp -a --no-preserve=ownership "$MODULES_DIR"/. "$STAGE/lib/modules/"

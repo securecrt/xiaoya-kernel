@@ -47,20 +47,6 @@ log "kernel: $(uname -r)  cmdline: $(cat /proc/cmdline)"
 log "mode: $([ "$ubi_mode" = 1 ] && echo ubi || echo dev)"
 cat /proc/mtd 2>/dev/null || log "WARNING: no MTD (NAND driver/DT problem)"
 
-# --- modules ----------------------------------------------------
-# brcmfmac roamoff=1: single fixed AP at home; firmware roaming
-# scans stall the SDIO link for seconds (music stutter).
-# leds-is31fl32xx is builtin (pattern trigger at probe);
-# cap11xx touch is disabled in DT. Neither needs modprobe.
-for m in brcmfmac hci_uart; do
-    if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
-    if modprobe "$m" "$@"; then
-        log "modprobe $m ok"
-    else
-        log "modprobe $m FAILED (see dmesg above)"
-    fi
-done
-
 # --- switch_root helper -----------------------------------------
 # Pre-validate everything busybox switch_root checks: once exec'd
 # its failures exit as PID 1 (= panic), there is no coming back.
@@ -111,7 +97,15 @@ if [ "$ubi_mode" = 1 ]; then
     log "local rootfs boot failed; serial shell only."
     log "rescue: power-cycle, interrupt U-Boot, run rescuecmd"
 else
-    # --- development mode helpers -------------------------------
+    # --- development mode: load Wi-Fi/BT modules + helpers ------
+    for m in brcmfmac hci_uart; do
+        if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
+        if modprobe "$m" "$@"; then
+            log "modprobe $m ok"
+        else
+            log "modprobe $m FAILED (see dmesg above)"
+        fi
+    done
     log "starting wifi-auto + ssh-auto (background)"
     wifi-auto >/tmp/wifi-auto.log 2>&1 &
     ssh-auto  >/tmp/ssh-auto.log 2>&1 &
