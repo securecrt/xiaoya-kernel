@@ -139,6 +139,10 @@ typedef struct {
     double stage_scale;     /* current staging scale (<=1) */
     int stage_quiet_blocks; /* quiet blocks at this scale */
     int stage_locked;       /* 1 during IPC_MODE_SESSION: never step up */
+    double lin_erle_ema;    /* asymmetric EMA of pure linear AEC ERLE (dB) */
+    int dyn_es;             /* current dynamic SPEEX_PREPROCESS_SET_ECHO_SUPPRESS */
+    int dyn_es_active;      /* current dynamic SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE */
+    int dyn_es_logged;      /* last logged dyn_es to keep logs concise */
     int ref_hold;      /* frames of engagement left */
     long frames, bypass_frames, ref_active_frames;
     long aec_blocks, queue_underruns;

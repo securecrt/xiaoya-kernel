@@ -4,6 +4,7 @@
 #include "aec_mc.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 void aec_mc_init(aec_mc_t *a, const aec_mc_config_t *cfg)
@@ -30,6 +31,10 @@ static void aec_reset_queues(aec_mc_t *a)
 {
     a->stage_scale = a->stage_locked ? AEC_STAGE_SESSION : 1.0;
     a->stage_quiet_blocks = 0;
+    a->lin_erle_ema = 0.0;
+    a->dyn_es = a->cfg.echo_suppress;
+    a->dyn_es_active = a->cfg.echo_suppress_active;
+    a->dyn_es_logged = a->cfg.echo_suppress;
     a->in_len = 0;
     memset(a->out_ch, 0, sizeof a->out_ch);
     a->out_len = AEC_QUEUE_LATENCY;
@@ -241,6 +246,54 @@ static void aec_block(aec_mc_t *a, double aec_gain, double ref_gain)
         }
         speex_echo_cancellation(a->echo_st, mic_s16, ref_s16, out_s16);
         a->aec_blocks++;
+
+        /* Dynamically compute residual echo suppression from measured
+         * pure linear AEC ERLE (mic_s16 vs out_s16 before preprocess).
+         * Asymmetric EMA (fast rise on convergence, slow decay) keeps
+         * user double-talk from slamming suppression back down right
+         * when the user tries to barge in. */
+        double mic_ss = 0, out_ss = 0;
+        for (int i = 0; i < AEC_FRAME * AEC_MICS; i++) {
+            double m = (double)mic_s16[i];
+            double o = (double)out_s16[i];
+            mic_ss += m * m;
+            out_ss += o * o;
+        }
+        if (mic_ss > 1e6 && out_ss > 1.0) {
+            double blk_erle = 10.0 * log10(mic_ss / out_ss);
+            if (blk_erle < 0.0) blk_erle = 0.0;
+            if (blk_erle > 35.0) blk_erle = 35.0;
+            double alpha = (blk_erle > a->lin_erle_ema) ? 0.08 : 0.008;
+            a->lin_erle_ema += alpha * (blk_erle - a->lin_erle_ema);
+
+            /* Target 34 dB total echo suppression: only apply the
+             * residual deficit in preprocess so converged linear AEC
+             * leaves double-talk barge-in voice transparent. */
+            int want_es = -(int)lrint(34.0 - a->lin_erle_ema);
+            if (want_es < -35) want_es = -35;
+            if (want_es > -8)  want_es = -8;
+            int want_es_act = want_es / 3;
+            if (want_es_act < -12) want_es_act = -12;
+            if (want_es_act > -2)  want_es_act = -2;
+            if (a->cfg.use_preprocess &&
+                (abs(want_es - a->dyn_es) >= 2 ||
+                 abs(want_es_act - a->dyn_es_active) >= 2)) {
+                for (int c = 0; c < AEC_MICS; c++) {
+                    if (!a->pre_st[c]) continue;
+                    speex_preprocess_ctl(a->pre_st[c],
+                        SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &want_es);
+                    speex_preprocess_ctl(a->pre_st[c],
+                        SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &want_es_act);
+                }
+                a->dyn_es = want_es;
+                a->dyn_es_active = want_es_act;
+                if (abs(want_es - a->dyn_es_logged) >= 4) {
+                    a->dyn_es_logged = want_es;
+                    fe_log("AEC_DYN_ES lin_erle=%.1fdB es=%ddB es_active=%ddB",
+                           a->lin_erle_ema, want_es, want_es_act);
+                }
+            }
+        }
     } else {
         if (a->pre_echo_bound) {
             for (int c = 0; c < AEC_MICS; c++)

@@ -67,11 +67,8 @@ void frontend_config_defaults(frontend_config_t *cfg)
                                  echo onset (+9ms). See aec_mc.h */
     cfg->aec_use_preprocess = 1;
     cfg->aec_denoise = 1;
-    cfg->aec_echo_suppress = -40;        /* single-talk residual suppress */
-    cfg->aec_echo_suppress_active = -6;  /* double-talk (user barge-in): keep
-                                            user voice +9 dB louder than -15 dB
-                                            stock now that causal linear AEC
-                                            cancels 25-34 dB before preprocess */
+    cfg->aec_echo_suppress = -40;        /* cold-start initial; dynamically adapted in aec_mc.c */
+    cfg->aec_echo_suppress_active = -15; /* cold-start initial; dynamically adapted in aec_mc.c */
     cfg->aec_noise_suppress = -5;        /* stock NS floor */
     cfg->beam_mode = BEAM_EIGHT;  /* stock 8 output beams */
     cfg->use_ns = 1;
