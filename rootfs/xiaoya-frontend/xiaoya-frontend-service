@@ -37,7 +37,7 @@ case "${1:-status}" in
       while [ -f /run/xiaoya-frontend.enabled ]; do
         echo "[xiaoya-frontend-service] starting xiaoya-frontend $(date 2>/dev/null)"
         t0=$(date +%s)
-        xiaoya-frontend --stats-sec "$1" $2
+        xiaoya-frontend --no-led --stats-sec "$1" $2
         rc=$?
         t1=$(date +%s)
         echo "[xiaoya-frontend-service] xiaoya-frontend exited rc=$rc after $((t1-t0))s"
