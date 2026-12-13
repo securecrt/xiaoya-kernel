@@ -146,13 +146,16 @@ echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
   fi
 ) >/tmp/frontend-init.log 2>&1 &
 ( i=0; while [ ! -d /sys/class/leds ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
-  # Kernel pattern trigger has been spinning since probe;
-  # let it run while services come up, then take over.
-  sleep 6
-  for d in /sys/class/leds/ring:pos*:ch*; do
-      echo none > "$d/trigger" 2>/dev/null
-  done
-  led all 12; echo "led kernel pattern stopped, dim 12" ) >/tmp/led.log 2>&1 &
+  # Kernel boot pattern stays running until xiaoya-ai finishes its
+  # startup network-ready announcement and takes over the LED ring.
+  # Fallback after 60s only if xiaoya-ai is not running.
+  sleep 60
+  if ! pidof xiaoya-ai >/dev/null 2>&1; then
+      for d in /sys/class/leds/ring:pos*:ch*; do
+          echo none > "$d/trigger" 2>/dev/null
+      done
+      led all 12; echo "led fallback: xiaoya-ai absent, kernel pattern stopped"
+  fi ) >/tmp/led.log 2>&1 &
 
 # xiaoya-ai: start as soon as xiaoya-frontend socket is ready (or after 8s fallback).
 ( i=0; while [ ! -S /run/xiaoya-audio.sock ] && [ $i -lt 80 ]; do usleep 100000 2>/dev/null || sleep 1; i=$((i+1)); done
