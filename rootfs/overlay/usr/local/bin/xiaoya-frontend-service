@@ -7,8 +7,9 @@
 # Env overrides:
 #   FRONTEND_ARGS   extra xiaoya-frontend args, e.g. "--mww-cutoff 0.9"
 #   FRONTEND_STATS  stats interval seconds (default 10)
-# While running it owns hw:0,3 (same PCM as mic-vad): start
-# stops mic-vad-service first, stop hands capture back to it.
+# While running it owns hw:0,3 (same PCM as mic-vad and the
+# turen backport): start stops turen-service and mic-vad-service
+# first, stop hands capture back to mic-vad.
 # If xiaoya-frontend crash-loops (5 rapid exits), the supervisor
 # falls back to mic-vad-service so capture/VAD/LED survive.
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -27,6 +28,7 @@ case "${1:-status}" in
       echo "frontend: /usr/local/bin/xiaoya-frontend missing, leaving mic-vad in charge"
       exit 1
     fi
+    turen-service stop >/dev/null 2>&1
     mic-vad-service stop >/dev/null 2>&1
     audio-route
     : > "$ENABLED"
@@ -35,7 +37,7 @@ case "${1:-status}" in
       while [ -f /run/xiaoya-frontend.enabled ]; do
         echo "[xiaoya-frontend-service] starting xiaoya-frontend $(date 2>/dev/null)"
         t0=$(date +%s)
-        xiaoya-frontend --stats-sec "$1" $2
+        xiaoya-frontend --no-led --stats-sec "$1" $2
         rc=$?
         t1=$(date +%s)
         echo "[xiaoya-frontend-service] xiaoya-frontend exited rc=$rc after $((t1-t0))s"

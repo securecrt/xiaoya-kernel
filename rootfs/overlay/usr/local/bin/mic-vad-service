@@ -35,6 +35,10 @@ case "${1:-status}" in
     echo "mic-vad: started supervisor=$! log=$LOG"
     ;;
   stop)
+    if ! alive && ! pidof mic-vad >/dev/null 2>&1; then
+      rm -f "$ENABLED" "$PIDFILE"
+      exit 0
+    fi
     rm -f "$ENABLED"
     killall mic-vad 2>/dev/null
     p=$(sup_pid); [ -n "$p" ] && kill "$p" 2>/dev/null
