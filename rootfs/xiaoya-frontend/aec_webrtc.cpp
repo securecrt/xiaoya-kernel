@@ -27,9 +27,7 @@ static rtc::scoped_refptr<webrtc::AudioProcessing> make_apm() {
     webrtc::AudioProcessing::Config cfg;
     cfg.echo_canceller.enabled = true;
     cfg.echo_canceller.mobile_mode = false; /* full AEC3 */
-    cfg.noise_suppression.enabled = true;
-    cfg.noise_suppression.level =
-        webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
+    cfg.noise_suppression.enabled = false;  /* AEC3 has built-in residual echo suppressor; extra NS crushed nearend barge-in voice */
     cfg.high_pass_filter.enabled = false;   /* capture.c already high-passes */
     cfg.gain_controller1.enabled = false;
     cfg.gain_controller2.enabled = false;
@@ -64,9 +62,14 @@ void aec_webrtc_process(aec_webrtc_t *w, float *mic_io,
                         double scale) {
     if (!w || !w->apm) return;
     webrtc::StreamConfig sc(kRate, 1);
-    const double fwd = 32768.0 * scale;
+    /* Use 0.5 headroom scale (instead of 0.25) so nearend voice stays
+     * +6 dB stronger inside AEC3's double-talk detector while still
+     * preventing s16 clipping up to 2.0 FS. */
+    (void)scale;
+    const double eff_scale = 0.5;
+    const double fwd = 32768.0 * eff_scale;
     const double inv = 1.0 / fwd;
-    const double ref_mul = 32768.0 * ref_gain * scale;
+    const double ref_mul = 32768.0 * ref_gain * eff_scale;
 
     int16_t play[kSubFrame];
     int16_t rec[kSubFrame];
