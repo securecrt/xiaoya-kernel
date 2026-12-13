@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 
 #include "aec_mc.h"
+#include "aec_webrtc.h"
 #include "beam_freq.h"
 #include "capture.h"
 #include "fe_common.h"
@@ -704,6 +705,12 @@ int frontend_run(const frontend_config_t *cfg)
     double next_stats = fe_now_mono() + cfg->stats_sec;
 
     int prev_ipc_mode = ipc.mode;
+    aec_webrtc_t *webrtc_aec = aec_webrtc_create();
+    int webrtc_beam = -1;
+    if (webrtc_aec)
+        fe_log("WEBRTC_AEC3 ready (switchable via set_aec_engine IPC)");
+    else
+        fe_log("WEBRTC_AEC3 init failed (falling back to speex)");
     while (!stop_flag) {
         ipc_service(&ipc, aec_state_str);
         if (ipc.mode == IPC_MODE_SESSION &&
@@ -866,19 +873,61 @@ int frontend_run(const frontend_config_t *cfg)
          * volume changes so Speex AEC never emits anti-echo. */
         double eff_ref_gain = ref_gain *
             pow(10.0, (ipc.volume_raw - 220) * 0.5 / 20.0);
-        aec_mc_process(&aec, ch_frame, ref_frame, aec_gain, eff_ref_gain,
-                       ref_rms_db, raw_rms_db, clean_ch, raw_ch,
-                       ref_dly, &aec_ran, &ns_ran);
-        if (beam_frame(&beam, clean_ch, FRAME, mono)) {
-            /* stock selector runs at the 8 ms beam hop */
-            for (int h = 0; h < beam.hop_count; h++)
-                selector_hop(&selector, beam.hop_energy[h]);
-            if (ipc.mode == IPC_MODE_SESSION && active_beam >= 0 &&
-                active_beam < BEAM_NUM)
-                memcpy(mono, beam.out8[active_beam],
-                       sizeof(float) * FRAME);
-            else
-                selector_mono(&selector, beam.out8, FRAME, mono);
+        int use_webrtc = (ipc.mode == IPC_MODE_SESSION &&
+                          ipc.aec_engine == 1 &&
+                          webrtc_aec != NULL && aec.active);
+        double webrtc_raw_ss = 0, webrtc_clean_ss = 0;
+        if (use_webrtc) {
+            /* WebRTC AEC3 session path: conditioned 4-ch -> locked linear
+             * beam -> 1-ch AEC3+NS (~29% of 1 core, ~42 dB nonlinear ERLE). */
+            int engaged = aec.active && aec.ref_hold > 0;
+            if (engaged && !aec.engaged)
+                fe_log("AEC_ENGAGED ref_rms=%.1fdBFS raw_rms=%.1fdBFS (webrtc)",
+                       ref_rms_db, raw_rms_db);
+            if (!engaged && aec.engaged)
+                fe_log("AEC_BYPASS ref silent (webrtc) erle_cum=%.1fdB",
+                       aec_mc_erle_cum_db(&aec));
+            aec.engaged = engaged;
+            aec.frames++;
+            aec_ran = 1;
+            ns_ran = 1;
+            memcpy(raw_ch, ch_frame, sizeof ch_frame);
+            memcpy(clean_ch, ch_frame, sizeof ch_frame);
+            memcpy(ref_dly, ref_frame, sizeof ref_frame);
+            if (beam_frame(&beam, ch_frame, FRAME, mono)) {
+                for (int h = 0; h < beam.hop_count; h++)
+                    selector_hop(&selector, beam.hop_energy[h]);
+                if (active_beam >= 0 && active_beam < BEAM_NUM)
+                    memcpy(mono, beam.out8[active_beam], sizeof(float) * FRAME);
+                else
+                    selector_mono(&selector, beam.out8, FRAME, mono);
+            }
+            if (active_beam != webrtc_beam) {
+                aec_webrtc_reset(webrtc_aec);
+                webrtc_beam = active_beam;
+                fe_log("WEBRTC_AEC3 reset for beam=%d", webrtc_beam);
+            }
+            for (int i = 0; i < FRAME; i++)
+                webrtc_raw_ss += (double)mono[i] * mono[i];
+            aec_webrtc_process(webrtc_aec, mono, ref_frame,
+                               eff_ref_gain, AEC_STAGE_SESSION);
+            for (int i = 0; i < FRAME; i++)
+                webrtc_clean_ss += (double)mono[i] * mono[i];
+        } else {
+            aec_mc_process(&aec, ch_frame, ref_frame, aec_gain, eff_ref_gain,
+                           ref_rms_db, raw_rms_db, clean_ch, raw_ch,
+                           ref_dly, &aec_ran, &ns_ran);
+            if (beam_frame(&beam, clean_ch, FRAME, mono)) {
+                /* stock selector runs at the 8 ms beam hop */
+                for (int h = 0; h < beam.hop_count; h++)
+                    selector_hop(&selector, beam.hop_energy[h]);
+                if (ipc.mode == IPC_MODE_SESSION && active_beam >= 0 &&
+                    active_beam < BEAM_NUM)
+                    memcpy(mono, beam.out8[active_beam],
+                           sizeof(float) * FRAME);
+                else
+                    selector_mono(&selector, beam.out8, FRAME, mono);
+            }
         }
         if (dump_fp) {
             static int16_t dump_buf[FRAME * 3];
@@ -934,9 +983,14 @@ int frontend_run(const frontend_config_t *cfg)
          * channels, gated on the delayed reference so the
          * window lines up with the clean output latency. */
         double raw_ch_ss = 0, clean_ch_ss = 0, ref_dly_ss = 0;
-        for (int i = 0; i < FRAME * CHANNELS; i++) {
-            raw_ch_ss += (double)raw_ch[i] * raw_ch[i];
-            clean_ch_ss += (double)clean_ch[i] * clean_ch[i];
+        if (use_webrtc) {
+            raw_ch_ss = webrtc_raw_ss;
+            clean_ch_ss = webrtc_clean_ss;
+        } else {
+            for (int i = 0; i < FRAME * CHANNELS; i++) {
+                raw_ch_ss += (double)raw_ch[i] * raw_ch[i];
+                clean_ch_ss += (double)clean_ch[i] * clean_ch[i];
+            }
         }
         for (int i = 0; i < FRAME * AEC_REFS; i++)
             ref_dly_ss += (double)ref_dly[i] * ref_dly[i];
@@ -1294,6 +1348,7 @@ int frontend_run(const frontend_config_t *cfg)
 
     wake_destroy(&wake);
     aec_mc_destroy(&aec);
+    aec_webrtc_destroy(webrtc_aec);
     if (dump_fp) fclose(dump_fp);
     if (mic_dump_fp) fclose(mic_dump_fp);
     if (use_led) led_set_all(&led, cfg->restore_bright);

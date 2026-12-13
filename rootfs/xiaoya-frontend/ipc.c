@@ -21,6 +21,7 @@ void ipc_init(ipc_t *ipc, ipc_sherpa_cb sherpa_cb,
     ipc->client_fd = -1;
     ipc->mode = IPC_MODE_IDLE;
     ipc->volume_raw = 220;
+    ipc->aec_engine = 0;
     ipc->sherpa_cb = sherpa_cb;
     ipc->sherpa_ctx = sherpa_ctx;
 }
@@ -238,6 +239,15 @@ static void ipc_handle_control(ipc_t *ipc, const uint8_t *payload, uint16_t len)
                 "{\"cmd\":\"set_volume\",\"raw\":%d,\"ok\":true}", raw);
             ipc_enqueue(ipc, IPC_ACK, ack, (uint16_t)n);
         }
+    } else if (strstr(buf, "\"set_aec_engine\"")) {
+        int want = strstr(buf, "\"engine\":\"webrtc\"") != NULL ? 1 : 0;
+        ipc->aec_engine = want;
+        const char *ename = want ? "webrtc" : "speex";
+        fe_log("IPC_AEC_ENGINE %s", ename);
+        char ack[96];
+        int n = snprintf(ack, sizeof ack,
+            "{\"cmd\":\"set_aec_engine\",\"engine\":\"%s\",\"ok\":true}", ename);
+        ipc_enqueue(ipc, IPC_ACK, ack, (uint16_t)n);
     } else if (strstr(buf, "\"set_sherpa_confirm\"")) {
         int want = strstr(buf, "\"enabled\":true") != NULL;
         int ok = 1;
