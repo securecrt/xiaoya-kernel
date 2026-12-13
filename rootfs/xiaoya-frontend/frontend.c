@@ -555,7 +555,8 @@ static void fire_wake(const frontend_config_t *cfg, double now,
         active_beam = wake.trigger_lane;
     *flash_start = now; *flash_until = now + 0.9;
     wake.cooldown_until = now + 2.5;
-    apply_wake_gain(cfg, source, snap, use_segment);
+    if (ipc.mode != IPC_MODE_SESSION)
+        apply_wake_gain(cfg, source, snap, use_segment);
     ipc_send_wake(&ipc, "小雅小雅", gain.gain_db);
     if (cfg->use_beep && !cfg->use_stdin && !ipc_connected(&ipc))
         beep_async();
@@ -1024,14 +1025,25 @@ int frontend_run(const frontend_config_t *cfg)
             wake.pending_lane = -1;
             wake_sherpa_stats_t sh_st;
             wake_sherpa_stats(&wake, &sh_st);
+            int in_session = (ipc.mode == IPC_MODE_SESSION);
             int suppressed = vad.phase != VAD_RUN || now < wake.cooldown_until ||
-                ipc.mode == IPC_MODE_SESSION || ipc.mode == IPC_MODE_MUTED ||
+                ipc.mode == IPC_MODE_MUTED ||
                 fe_now_mono() < ipc.suppress_until;
             if (suppressed) {
                 fe_log("MWW_SUPPRESSED lane=%d sel=%d phase=%d cooldown=%.1fs mode=%s",
                        trig_lane, selector.selected,
                        vad.phase, wake.cooldown_until - now,
                        ipc_mode_name(ipc.mode));
+            } else if (in_session) {
+                /* Mid-session wake-word barge-in: fire immediately so
+                 * xiaoya-ai can cut off TTS at any volume (even 100%
+                 * where linear AEC ERLE is low and echo-gate is on). */
+                gain_snap_t snap = gain_snapshot();
+                fe_log("MWW_BARGEIN lane=%d sel=%d prob=%.3f avg=%.3f",
+                       trig_lane, selector.selected,
+                       wake.last_prob, wake.last_avg);
+                fire_wake(cfg, now, "mww-bargein", &snap, 0,
+                          &flash_start, &flash_until);
             } else if (sh_st.confirm && !sh_st.ready) {
                 /* Confirm switch ON but sherpa still loading
                  * (10.7 s observed after a frontend restart):
