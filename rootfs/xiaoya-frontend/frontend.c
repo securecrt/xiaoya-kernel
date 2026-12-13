@@ -550,9 +550,12 @@ static void fire_wake(const frontend_config_t *cfg, double now,
                       double *flash_start, double *flash_until)
 {
     wake.wakes++;
-    if (beam.mode == BEAM_EIGHT && wake.trigger_lane >= 0 &&
-        wake.trigger_lane < BEAM_NUM)
-        active_beam = wake.trigger_lane;
+    if (beam.mode == BEAM_EIGHT) {
+        if (selector.selected >= 0 && selector.selected < BEAM_NUM)
+            active_beam = selector.selected;
+        else if (wake.trigger_lane >= 0 && wake.trigger_lane < BEAM_NUM)
+            active_beam = wake.trigger_lane;
+    }
     *flash_start = now; *flash_until = now + 0.9;
     wake.cooldown_until = now + 2.5;
     apply_wake_gain(cfg, source, snap, use_segment);
