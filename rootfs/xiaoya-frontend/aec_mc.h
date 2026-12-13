@@ -102,7 +102,10 @@
                                         playback - 8.5) */
 #define AEC_STAGE_DOWN_PEAK 0.9   /* staged peak: step down */
 #define AEC_STAGE_UP_PEAK   0.05  /* staged peak: quiet */
-#define AEC_STAGE_UP_BLOCKS 125   /* 2 s of quiet to step up */
+#define AEC_STAGE_UP_BLOCKS 1875  /* 30 s of quiet to step up (must exceed
+                                   * inter-turn user speech pauses so high-vol
+                                   * conversations never oscillate 1.0<->0.25
+                                   * on the first syllable of each TTS turn) */
 #define AEC_STAGE_MIN       (1.0 / 64.0)
 #define REF_ACTIVE_DB (-78.0)        /* loopback silence is
                                         digital zero; anything
