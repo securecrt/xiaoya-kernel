@@ -81,6 +81,7 @@ enum beam_mode { BEAM_MEAN = 0, BEAM_SINGLE = 1, BEAM_EIGHT = 2 };
 
 typedef struct {
     int mode;
+    int locked_beam;  /* eight mode fast path: >=0 computes only this beam + +-45deg sp; -1 = all 8 */
     /* input queue (per channel, linear, < BEAM_FFT+HOP) */
     float inq[BEAM_CH][BEAM_FFT + BEAM_HOP];
     int in_len;

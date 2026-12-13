@@ -757,6 +757,8 @@ int frontend_run(const frontend_config_t *cfg)
                 fe_log("BEAM_LOCK lane=%d source=manual-session sel=%d",
                        active_beam, selector.selected);
             }
+            beam.locked_beam = (active_beam >= 0 && active_beam < BEAM_NUM)
+                ? active_beam : -1;
         }
         if (ipc.mode != IPC_MODE_SESSION &&
             prev_ipc_mode == IPC_MODE_SESSION) {
@@ -765,6 +767,8 @@ int frontend_run(const frontend_config_t *cfg)
                 fe_log("BEAM_UNLOCK lane=%d session ended", active_beam);
                 active_beam = -1;
             }
+            beam.locked_beam = -1;
+            wake_reset_after_wake(&wake);
         }
         prev_ipc_mode = ipc.mode;
         ipc.kill_segment = 0; /* mode change: mww suppression is modal */
@@ -958,6 +962,7 @@ int frontend_run(const frontend_config_t *cfg)
             if (ipc.aec_engine == 1 && webrtc_aec[wb] != NULL &&
                 aec.active && aec.ref_hold > 0) {
                 float warm_mono[FRAME];
+                webrtc_warm_beam.locked_beam = wb;
                 if (beam_frame(&webrtc_warm_beam, ch_frame, FRAME, warm_mono)) {
                     if (webrtc_warm_beam.mode == BEAM_EIGHT)
                         memcpy(warm_mono, webrtc_warm_beam.out8[wb],
@@ -1110,10 +1115,15 @@ int frontend_run(const frontend_config_t *cfg)
          * mono, whose selection switches cut the wake word
          * in noise (AUDIO-FRONTEND.md 12.1). Single/mean
          * keeps the historical single mono lane. */
-        if (beam.mode == BEAM_EIGHT)
-            wake_feed_beams(&wake, beam.out8, feed_gain_lin);
-        else
-            wake_feed_mono(&wake, mono, feed_gain_lin);
+        /* Pause 8-lane microWakeWord during active session/mute
+         * (triggers are ignored there anyway), cutting session CPU
+         * from ~76% to ~24% of 1 core without touching audio. */
+        if (ipc.mode != IPC_MODE_SESSION && ipc.mode != IPC_MODE_MUTED) {
+            if (beam.mode == BEAM_EIGHT)
+                wake_feed_beams(&wake, beam.out8, feed_gain_lin);
+            else
+                wake_feed_mono(&wake, mono, feed_gain_lin);
+        }
         if ((frames & 15) == 0) debug_poll(&dbg);
         if (dbg.csv) {
             static float rawf[FRAME*CHANNELS];

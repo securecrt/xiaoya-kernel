@@ -269,6 +269,7 @@ void beam_init(beam_t *b, int mode)
     if (!tables_ready) build_tables();
     memset(b, 0, sizeof *b);
     b->mode = mode;
+    b->locked_beam = -1;
     b->out_len = BEAM_LATENCY;    /* primed zeros */
     for (int o = 0; o < BEAM_NUM; o++)
         for (int k = 0; k < BEAM_BINS; k++)
@@ -454,15 +455,26 @@ static void beam_hop(beam_t *b)
                                              : b->steer_dir;
     /* scorePow + raw beam spectrum per output direction.
      * single also needs the +-45 degree neighbours' scorePow:
-     * computed into sp slots 1/2 (not outputs). */
+     * computed into sp slots 1/2 (not outputs).
+     * eight mode fast path: when locked_beam in [0, BEAM_NUM),
+     * only compute sp for locked_beam +- 1 and yre/yim + IFFT
+     * for locked_beam, skipping 7/8 of synthesis work with
+     * bit-identical output on the locked beam. */
+    int lb = (b->mode == BEAM_EIGHT && b->locked_beam >= 0 &&
+              b->locked_beam < BEAM_NUM) ? b->locked_beam : -1;
+    int lb_plus  = lb >= 0 ? (lb + 1) % BEAM_NUM : -1;
+    int lb_minus = lb >= 0 ? (lb + BEAM_NUM - 1) % BEAM_NUM : -1;
     int nsp = (b->mode == BEAM_EIGHT) ? BEAM_NUM : 3;
     for (int o = 0; o < nsp; o++) {
+        if (lb >= 0 && o != lb && o != lb_plus && o != lb_minus)
+            continue;
         int d = (b->mode == BEAM_EIGHT) ? o * 9 :
                 (o == 0) ? b->steer_dir :
                 (o == 1) ? (b->steer_dir + 9) % BEAM_DIRS :
                            (b->steer_dir + BEAM_DIRS - 9)
                            % BEAM_DIRS;
         phasor_t p = phasor_out_tbl[d];
+        int need_y = (o < nout) && (lb < 0 || o == lb);
         for (int k = 0; k < BEAM_BINS; k++) {
             float ore, oim;
             steer_dot(b->xre[k], b->xim[k], p.cs, p.sn,
@@ -472,7 +484,7 @@ static void beam_hop(beam_t *b)
             b->sp[o][k] = ptot[k] > 0
                 ? (ore * ore + oim * oim) / ptot[k]
                 : 0.0f;
-            if (o < nout) {
+            if (need_y) {
                 float zre, zim;
                 steer_dot(b->zre[k], b->zim[k], p.cs, p.sn,
                           p.cc, p.sc, &zre, &zim);
@@ -485,6 +497,11 @@ static void beam_hop(beam_t *b)
     }
     /* post-filter mask + synthesis per output */
     for (int o = 0; o < nout; o++) {
+        if (lb >= 0 && o != lb) {
+            b->band_energy[o] = 0.0f;
+            memset(b->ola[o], 0, sizeof b->ola[o]);
+            continue;
+        }
         int d = out_dir[o];
         /* Stock band: InitDrScore (libr2bbf 0x10d48) creates
          * one ZDr per direction 0..71; for mic=4 the dirs in
