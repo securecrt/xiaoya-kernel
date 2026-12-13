@@ -206,15 +206,25 @@ static ipc_t ipc;
 typedef struct {
     int valid;
     double seg_peak, ring_peak;
+    double seg_active_rms, ring_active_rms;
+    double floor_fs;
 } gain_snap_t;
 
 static gain_snap_t gain_snapshot(void)
 {
     gain_snap_t s;
     s.valid = 1;
+    double floor_fs = (vad.phase == VAD_RUN)
+        ? pow(10.0, (vad.floor_db - gain.gain_db) / 20.0)
+        : 0.0;
+    s.floor_fs = floor_fs;
     s.seg_peak = wake_ring_peak_window(
         &wake, (long)GAIN_SEGMENT_MS * RATE / 1000);
     s.ring_peak = wake_ring_peak(&wake);
+    s.seg_active_rms = wake_ring_active_rms_window(
+        &wake, (long)GAIN_SEGMENT_MS * RATE / 1000, floor_fs);
+    s.ring_active_rms = wake_ring_active_rms_window(
+        &wake, RING_SAMPLES, floor_fs);
     return s;
 }
 
@@ -248,31 +258,48 @@ static void apply_wake_gain(const frontend_config_t *cfg,
                             int use_segment)
 {
     double ring_now = wake_ring_peak(&wake);
-    double peak;
+    double floor_now = (vad.phase == VAD_RUN)
+        ? pow(10.0, (vad.floor_db - gain.gain_db) / 20.0)
+        : 0.0;
+    double peak, active_rms, floor_fs;
     const char *peak_src;
     if (!cfg->gain_segment_peak) {
         peak = ring_now;
+        floor_fs = floor_now;
+        active_rms = wake_ring_active_rms_window(
+            &wake, RING_SAMPLES, floor_fs);
         peak_src = "ring-fire";
     } else if (use_segment && snap && snap->valid) {
         peak = snap->seg_peak;
+        active_rms = snap->seg_active_rms;
+        floor_fs = snap->floor_fs;
         peak_src = "segment";
     } else if (snap && snap->valid) {
         peak = snap->ring_peak;
+        active_rms = snap->ring_active_rms;
+        floor_fs = snap->floor_fs;
         peak_src = "ring-snapshot";
     } else {
         peak = ring_now;
+        floor_fs = floor_now;
+        active_rms = wake_ring_active_rms_window(
+            &wake, RING_SAMPLES, floor_fs);
         peak_src = "ring-fire";
     }
-    double delta = gain_wake_update(&gain, peak);
+    double delta;
+    const char *mode;
+    if (active_rms > 0.0) {
+        delta = gain_wake_update_rms(&gain, active_rms, floor_fs);
+        mode = "rms";
+    } else {
+        delta = gain_wake_update(&gain, peak);
+        mode = "peak-fallback";
+    }
     vad_shift_floor(&vad, delta);
-    fe_log("GAIN_WAKE source=%s hist_peak=%.1fdBFS peak_src=%s seg_peak=%.1fdBFS seg_gain=%.1fdB ring_peak=%.1fdBFS ring_gain=%.1fdB gain=%.1fdB delta=%+.1fdB updates=%ld",
-           source, peak_db_of(peak), peak_src,
-           peak_db_of(snap && snap->valid ? snap->seg_peak : 0),
-           gain_would_db(snap && snap->valid ? snap->seg_peak : 0),
-           peak_db_of(snap && snap->valid ? snap->ring_peak
-                                          : ring_now),
-           gain_would_db(snap && snap->valid ? snap->ring_peak
-                                             : ring_now),
+    fe_log("GAIN_WAKE source=%s mode=%s src=%s active_rms=%.1fdBFS floor=%.1fdBFS hist_peak=%.1fdBFS peak_gain=%.1fdB gain=%.1fdB delta=%+.1fdB updates=%ld",
+           source, mode, peak_src,
+           peak_db_of(active_rms), peak_db_of(floor_fs),
+           peak_db_of(peak), gain_would_db(peak),
            gain.gain_db, delta, gain.updates);
 }
 

@@ -52,9 +52,11 @@
 #ifndef GAIN_H
 #define GAIN_H
 
-#define GAIN_TARGET_FS   0.4        /* 13107.2 / 32768 */
-#define GAIN_MIN_LIN     (1.0/300.0)
-#define GAIN_MAX_LIN     300.0
+#define GAIN_TARGET_FS      0.4        /* 13107.2 / 32768 (legacy peak) */
+#define GAIN_TARGET_RMS_FS  0.17782794 /* -15.0 dBFS active speech RMS */
+#define GAIN_MAX_FLOOR_FS   0.01258925 /* -38.0 dBFS max amplified ambient floor */
+#define GAIN_MIN_LIN        (1.0/300.0)
+#define GAIN_MAX_LIN        300.0
 #define GAIN_INIT_DB     0.0        /* pre-first-wake frozen
                                      * gain = 1.0 (stock
                                      * bf.out.scale, 11.6) */
@@ -89,6 +91,14 @@ void gain_init(gain_t *g, double init_db);
  * floor, by the same delta). A non-positive peak keeps the
  * old gain and returns 0. */
 double gain_wake_update(gain_t *g, double peak_fs);
+/* Active-speech RMS wake normalisation: targets
+ * GAIN_TARGET_RMS_FS (-15 dBFS) while capping the amplified
+ * ambient noise floor at GAIN_MAX_FLOOR_FS (-38 dBFS).
+ * Relies on ipc.c soft_knee(24000, 32767) for peak headroom.
+ * Returns the dB delta applied. */
+double gain_wake_update_rms(gain_t *g, double active_rms_fs,
+                            double floor_fs);
+double gain_would_rms_db(double active_rms_fs, double floor_fs);
 /* The gain (dB) gain_wake_update would set from this
  * peak, without applying it: dual-computation logging
  * compares segment vs ring peaks at every wake. Returns

@@ -291,6 +291,13 @@ double wake_ring_peak(const wake_t *w);
  * (clamped to what is filled): the wake segment ending
  * at the trigger instant (gain.h GAIN_SEGMENT_MS). */
 double wake_ring_peak_window(const wake_t *w, long samples);
+/* Active-speech RMS (FS=1) of the most recent `samples` of
+ * the ring, measured over 20 ms subframes whose RMS exceeds
+ * floor_lin * 4 (+12 dB above unscaled ambient floor), with
+ * fallback to the top quartile of subframes when floor_lin
+ * is unavailable or fewer than 4 frames exceed threshold. */
+double wake_ring_active_rms_window(const wake_t *w, long samples,
+                                   double floor_lin);
 void wake_ring_push(wake_t *w, const float *mono);
 /* Push one frame of all 8 beam outputs into the per-lane
  * confirm rings (eight mode; no-op in single-lane mode,

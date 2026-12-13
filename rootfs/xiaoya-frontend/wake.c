@@ -586,3 +586,56 @@ double wake_ring_peak(const wake_t *w)
 {
     return wake_ring_peak_window(w, RING_SAMPLES);
 }
+
+double wake_ring_active_rms_window(const wake_t *w, long samples,
+                                   double floor_lin)
+{
+    long n = samples < w->ring_filled ? samples
+                                      : w->ring_filled;
+    long nframes = n / FRAME;
+    if (nframes <= 0) return 0.0;
+    if (nframes > RING_SAMPLES / FRAME)
+        nframes = RING_SAMPLES / FRAME;
+
+    double frms[RING_SAMPLES / FRAME];
+    double thresh = floor_lin > 0.0 ? floor_lin * 4.0 : 0.0;
+    double active_sum_sq = 0.0;
+    long active_cnt = 0;
+
+    for (long f = 0; f < nframes; f++) {
+        double sum_sq = 0.0;
+        long base = w->ring_pos - n + f * FRAME;
+        for (long i = 0; i < FRAME; i++) {
+            long idx = (base + i) % RING_SAMPLES;
+            if (idx < 0) idx += RING_SAMPLES;
+            double v = (double)w->ring[idx];
+            sum_sq += v * v;
+        }
+        double r = sqrt(sum_sq / (double)FRAME);
+        frms[f] = r;
+        if (thresh > 0.0 && r > thresh) {
+            active_sum_sq += r * r;
+            active_cnt++;
+        }
+    }
+
+    if (active_cnt >= 4)
+        return sqrt(active_sum_sq / (double)active_cnt);
+
+    /* Fallback: top-quartile subframes (at least 4, or all if <4). */
+    for (long i = 1; i < nframes; i++) {
+        double key = frms[i];
+        long j = i - 1;
+        while (j >= 0 && frms[j] < key) {
+            frms[j + 1] = frms[j];
+            j--;
+        }
+        frms[j + 1] = key;
+    }
+    long k = nframes / 4;
+    if (k < 4) k = nframes < 4 ? nframes : 4;
+    double top_sum_sq = 0.0;
+    for (long i = 0; i < k; i++)
+        top_sum_sq += frms[i] * frms[i];
+    return sqrt(top_sum_sq / (double)k);
+}

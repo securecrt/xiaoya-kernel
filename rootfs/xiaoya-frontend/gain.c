@@ -37,6 +37,37 @@ double gain_wake_update(gain_t *g, double peak_fs)
     return g->gain_db - old_db;
 }
 
+static double gain_clamped_rms_lin(double active_rms_fs, double floor_fs)
+{
+    double want = GAIN_TARGET_RMS_FS / active_rms_fs;
+    if (floor_fs > 0.0) {
+        double max_by_floor = GAIN_MAX_FLOOR_FS / floor_fs;
+        if (want > max_by_floor) want = max_by_floor;
+    }
+    if (want < GAIN_MIN_LIN) want = GAIN_MIN_LIN;
+    if (want > GAIN_MAX_LIN) want = GAIN_MAX_LIN;
+    return want;
+}
+
+double gain_would_rms_db(double active_rms_fs, double floor_fs)
+{
+    if (!(active_rms_fs > 0.0)) return NAN;
+    return 20.0 * log10(gain_clamped_rms_lin(active_rms_fs, floor_fs));
+}
+
+double gain_wake_update_rms(gain_t *g, double active_rms_fs,
+                            double floor_fs)
+{
+    if (!(active_rms_fs > 0.0)) return 0.0;
+    double want = gain_clamped_rms_lin(active_rms_fs, floor_fs);
+    double old_db = g->gain_db;
+    g->gain_lin = want;
+    g->gain_db = 20.0 * log10(want);
+    g->wake_peak = active_rms_fs;
+    g->updates++;
+    return g->gain_db - old_db;
+}
+
 double gain_manual_update(gain_t *g, double peak_fs,
                           double floor_db, double margin_db)
 {
