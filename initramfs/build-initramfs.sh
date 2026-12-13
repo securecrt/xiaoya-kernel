@@ -18,11 +18,11 @@
 #                  inject (needed if brcmfmac=cfg80211=m; see
 #                  config-fragment.txt). modules.dep must be present
 #                  (run depmod on the build host against that tree).
-#   OUT            default ./initramfs.cpio.gz next to this script
+#   OUT            default ./initramfs.cpio.xz next to this script
 set -eu
 cd "$(dirname "$0")"
 VENDOR_ROOTFS="${VENDOR_ROOTFS:-$HOME/workspace/xiaoya-re/rootfs}"
-OUT="${OUT:-$PWD/initramfs.cpio.gz}"
+OUT="${OUT:-$PWD/initramfs.cpio.xz}"
 STAGE="$PWD/.stage"
 R="$VENDOR_ROOTFS"
 [ -x "$R/bin/busybox" ] || { echo "vendor rootfs not found at $R" >&2; exit 1; }
@@ -108,10 +108,29 @@ cp -a --no-preserve=ownership "$R/usr/share/alsa/alsa.conf" "$STAGE/usr/share/al
 
 # --- firmware: AP6212/BCM43438 only (SDIO 0xa9a6 confirmed on
 # stock 2026-12-10; AP6255/43455 set dropped to shrink image) ---
+# HARD GUARD: brcmfmac firmware must be the proven Cypress
+# build; the vendor dhd firmware does not work under brcmfmac
+# and silently poisoned packages on 2026-12-12.
+for spec in \
+  "brcmfmac43430-sdio.bin 93f3c40c94340c29a40714cb04e3e89974870fcae42a844b8a4544750159f40d" \
+  "brcmfmac43430-sdio.txt 8ddfc45542eabd926336c77ea09262cc91eb53c34a386e057d3dfbc4e9015436" \
+  "brcmfmac43430-sdio.clm_blob 3376b9c9b32d16bf762e21c7fafb665365070ae240d092498d0d1987c22022aa"
+do
+    set -- $spec
+    got=$(sha256sum "firmware/brcm/$1" | awk '{print $1}')
+    [ "$got" = "$2" ] || {
+        echo "build-initramfs: REFUSING: firmware/brcm/$1" >&2
+        echo "sha256=$got, expected proven $2" >&2; exit 1; }
+done
+echo "firmware ok: Cypress brcmfmac set"
 for f in brcmfmac43430-sdio.bin brcmfmac43430-sdio.txt \
          brcmfmac43430-sdio.clm_blob BCM43430A1.hcd; do
     cp -a --no-preserve=ownership "firmware/brcm/$f" "$STAGE/lib/firmware/brcm/"
 done
+# cfg80211 regulatory database (signed; kernel regdb keys).
+# Without it Wi-Fi falls back to the restrictive world domain.
+cp -a --no-preserve=ownership firmware/regulatory.db \
+    firmware/regulatory.db.p7s "$STAGE/lib/firmware/"
 
 # --- overlay: /init, helpers, /etc ---
 cp -a --no-preserve=ownership overlay/. "$STAGE/"
@@ -186,14 +205,15 @@ if [ -n "${MODULES_DIR:-}" ]; then
     cp -a --no-preserve=ownership "$MODULES_DIR"/. "$STAGE/lib/modules/"
 fi
 
-# --- pack: newc cpio, root-owned, gzip -9 ---
+# --- pack: newc cpio, root-owned, xz -9 (kernel RD_XZ;
+# gzip image exceeded the 10MiB boot partition) ---
 # Uses host cpio if present, else an embedded python3 newc writer
 # (this VM has no cpio package).
 if command -v cpio >/dev/null 2>&1; then
     ( cd "$STAGE" && find . -print0 | cpio --null -o -H newc --owner 0:0 --quiet ) \
-        | gzip -9 > "$OUT"
+        | xz -9 --check=crc32 > "$OUT"
 else
-    python3 - "$STAGE" <<'PYEOF' | gzip -9 > "$OUT"
+    python3 - "$STAGE" <<'PYEOF' | xz -9 --check=crc32 > "$OUT"
 import os, stat, sys
 root = sys.argv[1]
 out = sys.stdout.buffer

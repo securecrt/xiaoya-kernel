@@ -30,7 +30,10 @@ __pycache__/
 *.tar.gz
 *.bak
 dts/stock/
-initramfs/firmware/
+initramfs/firmware/*
+!initramfs/firmware/MANIFEST.md
+!initramfs/firmware/regulatory.db
+!initramfs/firmware/regulatory.db.p7s
 initramfs/initramfs.cpio.gz
 rootfs/aec/build-*/
 rootfs/aec/*.tar.gz
@@ -66,3 +69,10 @@ cont_runner
 *.bak-*
 rootfs/overlay/usr/local/bin/wifi-ps
 initramfs/overlay/usr/local/bin/wifi-ps
+
+rescue/bin/
+rescue/dropbear-build/
+rescue/.rescue.dts.pre
+
+# root password hash: never commit
+rootfs/overlay/etc/shadow

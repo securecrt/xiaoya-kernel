@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/sound/soc/codecs/ad82584f.c
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,372 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * ESMT AD82584F digital class-D amplifier codec driver.
@@ -28,6 +28,8 @@
 +#define AD82584F_REG_CH2_VOL	0x05
 +#define AD82584F_REG_ID		0x37
 +#define AD82584F_ID_VALUE	0x52
++/* This board's amp reads 0x53; same part, rev variant. */
++#define AD82584F_ID_VALUE_ALT	0x53
 +
 +struct ad82584f_priv {
 +	struct regmap *regmap;
@@ -243,9 +245,10 @@
 +	}
 +
 +	ret = regmap_read(priv->regmap, AD82584F_REG_ID, &id);
-+	if (ret || id != AD82584F_ID_VALUE)
-+		dev_warn(dev, "unexpected chip id read: ret=%d id=0x%02x (want 0x%02x)\n",
-+			 ret, id, AD82584F_ID_VALUE);
++	if (ret || (id != AD82584F_ID_VALUE &&
++		    id != AD82584F_ID_VALUE_ALT))
++		dev_warn(dev, "unexpected chip id read: ret=%d id=0x%02x\n",
++			 ret, id);
 +
 +	ret = regmap_multi_reg_write(priv->regmap, ad82584f_init_seq,
 +				     ARRAY_SIZE(ad82584f_init_seq));

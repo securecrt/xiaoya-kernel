@@ -25,8 +25,8 @@ root = sys.argv[1]
 # (seen on HW 2026-12-10: mod=cyw failed 256).
 keep_names = {"cfg80211.ko","brcmutil.ko","brcmfmac.ko",
               "brcmfmac-cyw.ko","brcmfmac-wcc.ko","brcmfmac-bca.ko","bluetooth.ko",
-              "hci_uart.ko","leds-is31fl32xx.ko","leds-group-multicolor.ko",
-              "cap11xx.ko","rfkill.ko","libarc4.ko","ecdh_generic.ko",
+              "hci_uart.ko","leds-group-multicolor.ko",
+              "rfkill.ko","libarc4.ko","ecdh_generic.ko",
               "ecc.ko","ccm.ko","cmac.ko","aes-neon-blk.ko","sha256-arm64.ko"}
 deps = {}
 for ln in open(os.path.join(root, "modules.dep")):
@@ -62,8 +62,8 @@ du -sh modules-stage/lib/modules
 
 # 2. initramfs with modules injected
 cd "$XK/initramfs"
-MODULES_DIR="$XK/modules-stage/lib/modules" OUT="$XK/out/initramfs-m1.cpio.gz" ./build-initramfs.sh
-ls -la "$XK/out/initramfs-m1.cpio.gz"
+MODULES_DIR="$XK/modules-stage/lib/modules" OUT="$XK/out/initramfs-m1.cpio.xz" ./build-initramfs.sh
+ls -la "$XK/out/initramfs-m1.cpio.xz"
 
 # 3. DTB (rebuild in case DTS changed)
 cp "$XK/dts/meson-axg-s420.dts" "$XK/src/linux-7.3.8/arch/arm64/boot/dts/amlogic/"
@@ -91,10 +91,15 @@ rm -f kernel.lzma.notail
 # 5. pack boot.img (stock addrs; cmdline in DTS chosen + here)
 python3 "$XK/package/mkbootimg.py" pack \
   --kernel kernel.lzma \
-  --ramdisk initramfs-m1.cpio.gz \
+  --ramdisk initramfs-m1.cpio.xz \
   --second meson-axg-s420.dtb \
-  --cmdline "earlycon=meson,mmio32,0xff803000,115200n8 console=ttyAML0,115200 loglevel=7" \
+  --cmdline "earlycon=meson,mmio32,0xff803000,115200n8 console=ttyAML0,115200 loglevel=4 xiaoya_root=ubi" \
   --out boot-mainline.img
 python3 "$XK/package/mkbootimg.py" unpack boot-mainline.img
-sha256sum boot-mainline.img Image initramfs-m1.cpio.gz meson-axg-s420.dtb
+SIZE=$(stat -c %s boot-mainline.img)
+echo "boot image: $SIZE bytes (boot partition 10485760)"
+[ "$SIZE" -le 10485760 ] || {
+    echo "package-m1: REFUSING: image exceeds boot partition" >&2
+    exit 1; }
+sha256sum boot-mainline.img Image initramfs-m1.cpio.xz meson-axg-s420.dtb
 ls -la boot-mainline.img
