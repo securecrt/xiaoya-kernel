@@ -75,5 +75,18 @@ double gain_manual_update(gain_t *g, double peak_fs,
     if (!(peak_fs > 0.0)) return 0.0;
     double peak_bf_db = 20.0 * log10(peak_fs) + g->gain_db;
     if (!(peak_bf_db > floor_db + margin_db)) return 0.0;
-    return gain_wake_update(g, peak_fs);
+    double want = gain_clamped_lin(peak_fs);
+    double floor_fs = pow(10.0, (floor_db - g->gain_db) / 20.0);
+    if (floor_fs > 0.0) {
+        double max_by_floor = GAIN_MAX_FLOOR_FS / floor_fs;
+        if (want > max_by_floor) want = max_by_floor;
+    }
+    if (want < GAIN_MIN_LIN) want = GAIN_MIN_LIN;
+    if (want > GAIN_MAX_LIN) want = GAIN_MAX_LIN;
+    double old_db = g->gain_db;
+    g->gain_lin = want;
+    g->gain_db = 20.0 * log10(want);
+    g->wake_peak = peak_fs;
+    g->updates++;
+    return g->gain_db - old_db;
 }

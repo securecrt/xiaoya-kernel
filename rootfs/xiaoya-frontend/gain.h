@@ -53,7 +53,7 @@
 #define GAIN_H
 
 #define GAIN_TARGET_FS      0.4        /* 13107.2 / 32768 (legacy peak) */
-#define GAIN_TARGET_RMS_FS  0.17782794 /* -15.0 dBFS active speech RMS */
+#define GAIN_TARGET_RMS_FS  0.22387211 /* -13.0 dBFS active speech RMS */
 #define GAIN_MAX_FLOOR_FS   0.01258925 /* -38.0 dBFS max amplified ambient floor */
 #define GAIN_MIN_LIN        (1.0/300.0)
 #define GAIN_MAX_LIN        300.0

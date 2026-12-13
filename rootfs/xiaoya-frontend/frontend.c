@@ -732,12 +732,20 @@ int frontend_run(const frontend_config_t *cfg)
     double next_stats = fe_now_mono() + cfg->stats_sec;
 
     int prev_ipc_mode = ipc.mode;
-    aec_webrtc_t *webrtc_aec = aec_webrtc_create();
+    aec_webrtc_t *webrtc_aec[BEAM_NUM];
+    int webrtc_ready = 0;
+    for (int k = 0; k < BEAM_NUM; k++) {
+        webrtc_aec[k] = aec_webrtc_create();
+        if (webrtc_aec[k]) webrtc_ready++;
+    }
+    static beam_t webrtc_warm_beam;
+    beam_init(&webrtc_warm_beam, cfg->beam_mode);
     int webrtc_beam = -1;
-    if (webrtc_aec)
-        fe_log("WEBRTC_AEC3 ready (switchable via set_aec_engine IPC)");
+    if (webrtc_ready == BEAM_NUM)
+        fe_log("WEBRTC_AEC3 ready (%d per-beam instances, switchable via set_aec_engine IPC)",
+               webrtc_ready);
     else
-        fe_log("WEBRTC_AEC3 init failed (falling back to speex)");
+        fe_log("WEBRTC_AEC3 init partial/failed (%d/%d)", webrtc_ready, BEAM_NUM);
     while (!stop_flag) {
         ipc_service(&ipc, aec_state_str);
         if (ipc.mode == IPC_MODE_SESSION &&
@@ -900,13 +908,16 @@ int frontend_run(const frontend_config_t *cfg)
          * volume changes so Speex AEC never emits anti-echo. */
         double eff_ref_gain = ref_gain *
             pow(10.0, (ipc.volume_raw - 220) * 0.5 / 20.0);
+        int cur_wbeam = (active_beam >= 0 && active_beam < BEAM_NUM)
+            ? active_beam : 0;
         int use_webrtc = (ipc.mode == IPC_MODE_SESSION &&
                           ipc.aec_engine == 1 &&
-                          webrtc_aec != NULL && aec.active);
+                          webrtc_aec[cur_wbeam] != NULL && aec.active);
         double webrtc_raw_ss = 0, webrtc_clean_ss = 0;
         if (use_webrtc) {
             /* WebRTC AEC3 session path: conditioned 4-ch -> locked linear
-             * beam -> 1-ch AEC3+NS (~29% of 1 core, ~42 dB nonlinear ERLE). */
+             * beam -> per-beam 1-ch AEC3 (~29% of 1 core, zero cross-beam
+             * anti-echo). */
             int engaged = aec.active && aec.ref_hold > 0;
             if (engaged && !aec.engaged)
                 fe_log("AEC_ENGAGED ref_rms=%.1fdBFS raw_rms=%.1fdBFS (webrtc)",
@@ -929,18 +940,32 @@ int frontend_run(const frontend_config_t *cfg)
                 else
                     selector_mono(&selector, beam.out8, FRAME, mono);
             }
-            if (active_beam != webrtc_beam) {
-                aec_webrtc_reset(webrtc_aec);
-                webrtc_beam = active_beam;
-                fe_log("WEBRTC_AEC3 reset for beam=%d", webrtc_beam);
+            if (cur_wbeam != webrtc_beam) {
+                webrtc_beam = cur_wbeam;
+                fe_log("WEBRTC_AEC3 active beam=%d (per-beam state)", webrtc_beam);
             }
             for (int i = 0; i < FRAME; i++)
                 webrtc_raw_ss += (double)mono[i] * mono[i];
-            aec_webrtc_process(webrtc_aec, mono, ref_frame,
+            aec_webrtc_process(webrtc_aec[cur_wbeam], mono, ref_frame,
                                eff_ref_gain, AEC_STAGE_SESSION);
             for (int i = 0; i < FRAME; i++)
                 webrtc_clean_ss += (double)mono[i] * mono[i];
         } else {
+            /* Keep the last active beam's WebRTC AEC3 warm during idle
+             * playback without polluting any other beam's state. */
+            int wb = (webrtc_beam >= 0 && webrtc_beam < BEAM_NUM)
+                ? webrtc_beam : 0;
+            if (ipc.aec_engine == 1 && webrtc_aec[wb] != NULL &&
+                aec.active && aec.ref_hold > 0) {
+                float warm_mono[FRAME];
+                if (beam_frame(&webrtc_warm_beam, ch_frame, FRAME, warm_mono)) {
+                    if (webrtc_warm_beam.mode == BEAM_EIGHT)
+                        memcpy(warm_mono, webrtc_warm_beam.out8[wb],
+                               sizeof(float) * FRAME);
+                }
+                aec_webrtc_process(webrtc_aec[wb], warm_mono, ref_frame,
+                                   eff_ref_gain, AEC_STAGE_SESSION);
+            }
             aec_mc_process(&aec, ch_frame, ref_frame, aec_gain, eff_ref_gain,
                            ref_rms_db, raw_rms_db, clean_ch, raw_ch,
                            ref_dly, &aec_ran, &ns_ran);
@@ -1375,7 +1400,8 @@ int frontend_run(const frontend_config_t *cfg)
 
     wake_destroy(&wake);
     aec_mc_destroy(&aec);
-    aec_webrtc_destroy(webrtc_aec);
+    for (int k = 0; k < BEAM_NUM; k++)
+        aec_webrtc_destroy(webrtc_aec[k]);
     if (dump_fp) fclose(dump_fp);
     if (mic_dump_fp) fclose(mic_dump_fp);
     if (use_led) led_set_all(&led, cfg->restore_bright);

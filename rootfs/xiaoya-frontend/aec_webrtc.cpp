@@ -62,11 +62,13 @@ void aec_webrtc_process(aec_webrtc_t *w, float *mic_io,
                         double scale) {
     if (!w || !w->apm) return;
     webrtc::StreamConfig sc(kRate, 1);
-    /* Use 0.25 headroom scale (4.0 FS headroom) so max-volume echo
-     * (~1.64 FS) + loud user barge-in voice never hard-clips int16_t;
-     * inv restores the exact original float amplitude. */
+    /* Use 0.125 headroom scale (8.0 FS headroom) so max-volume echo
+     * (raw ~ -0.7 dBFS * BEAM_OUT_GAIN 2.0 -> peak ~5 FS) + loud
+     * user barge-in voice never hard-clips int16_t; quantization
+     * floor is ~-78 dBFS (20 dB below room mic floor), and inv
+     * restores the exact original float amplitude. */
     (void)scale;
-    const double eff_scale = 0.25;
+    const double eff_scale = 0.125;
     const double fwd = 32768.0 * eff_scale;
     const double inv = 1.0 / fwd;
     const double ref_mul = 32768.0 * ref_gain * eff_scale;
