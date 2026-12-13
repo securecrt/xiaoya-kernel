@@ -258,7 +258,19 @@ void wake_sherpa_preset(wake_t *w);
  * enabled state; *ok is 0 when the worker thread is missing.
  * Load/unload happen on the worker, never in the caller. */
 int wake_set_sherpa_confirm(wake_t *w, int want, int *ok);
+/* Locked snapshot of sherpa worker state/stats for the main loop
+ * (avoids unlocked cross-thread reads on ARM64). */
+typedef struct {
+    int confirm;
+    int ready;
+    long decodes;
+    long skipped_busy;
+    double decode_ms_last;
+    double decode_ms_max;
+} wake_sherpa_stats_t;
+
 int wake_sherpa_ready(const wake_t *w);
+void wake_sherpa_stats(const wake_t *w, wake_sherpa_stats_t *out);
 /* Feed one cleaned mono frame to lane 0 at the fixed feed
  * gain (gain.h scale 1: never the frozen BfOut gain).
  * Single/mean mode path. */

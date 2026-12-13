@@ -309,11 +309,22 @@ static void apply_manual_gain(void)
  * Web switch (set_wake_record IPC, config wake_record,
  * default ON); WAKE_RECORD=0 / WAKE_RECORD_DIR override. */
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <time.h>
 #define WAKE_RECORD_KEEP 500
 #define WAKE_RECORD_DELAY_FRAMES 25   /* 0.5 s post-wake tail */
+#define NFS_SUPER_MAGIC_VAL 0x6969L
 static volatile int wake_record_enabled = 1;
 static const char *wake_record_dir = "/usr/local/share/wake-data";
+
+/* Only allow wake-clip recording when running on an NFS-mounted rootfs:
+ * local ubi0:rootfs has ~6.5 MB free and 9ch clips (~576 KB each) would
+ * fill NAND in ~11 wakes and cause flash wear. */
+static int is_nfs_root(void)
+{
+    struct statfs st;
+    return statfs("/", &st) == 0 && (long)st.f_type == NFS_SUPER_MAGIC_VAL;
+}
 static struct {
     int countdown;              /* frames left, 0 = idle */
     int lane, joint, sel;
@@ -324,7 +335,14 @@ static struct {
 } wake_rec_pending;
 static int wake_record_ipc_cb(void *ctx, int want, int *ok)
 {
-    (void)ctx; *ok = 1;
+    (void)ctx;
+    if (want && !is_nfs_root()) {
+        *ok = 0;
+        wake_record_enabled = 0;
+        fe_log("WAKE_RECORD_REFUSED non-NFS rootfs dir=%s", wake_record_dir);
+        return 0;
+    }
+    *ok = 1;
     wake_record_enabled = want ? 1 : 0;
     fe_log("WAKE_RECORD %s dir=%s", want ? "on" : "off",
            wake_record_dir);
@@ -332,7 +350,7 @@ static int wake_record_ipc_cb(void *ctx, int want, int *ok)
 }
 static void wake_record_schedule(const char *source)
 {
-    if (!wake_record_enabled) return;
+    if (!wake_record_enabled || !is_nfs_root()) return;
     wake_rec_pending.countdown = WAKE_RECORD_DELAY_FRAMES;
     wake_rec_pending.lane = wake.trigger_lane;
     wake_rec_pending.joint = wake.trigger_joint;
@@ -628,11 +646,17 @@ int frontend_run(const frontend_config_t *cfg)
            cfg->ref_delay_ms, cfg->ref_gain_db, cfg->aec_gain_db,
            cfg->aec_tail_ms, cfg->aec_use_preprocess, cfg->aec_denoise);
     if (use_led) led_set_all(&led, cfg->idle_bright);
-    wake_record_enabled = cfg->wake_record;
     if (cfg->wake_record_dir) wake_record_dir = cfg->wake_record_dir;
-    fe_log("WAKE_RECORD %s dir=%s keep=%d",
-           wake_record_enabled ? "on" : "off", wake_record_dir,
-           WAKE_RECORD_KEEP);
+    if (cfg->wake_record && !is_nfs_root()) {
+        wake_record_enabled = 0;
+        fe_log("WAKE_RECORD off (non-NFS rootfs, disabled to protect NAND) dir=%s",
+               wake_record_dir);
+    } else {
+        wake_record_enabled = cfg->wake_record;
+        fe_log("WAKE_RECORD %s dir=%s keep=%d",
+               wake_record_enabled ? "on" : "off", wake_record_dir,
+               WAKE_RECORD_KEEP);
+    }
     ipc_init(&ipc, sherpa_ipc_cb, &wake);
     ipc_set_record_cb(&ipc, wake_record_ipc_cb, NULL);
     if (!cfg->use_stdin) ipc_listen(&ipc, cfg->ipc_path);
@@ -930,6 +954,8 @@ int frontend_run(const frontend_config_t *cfg)
         ipc_audio_frame(&ipc, mono, gain.gain_lin);
         if (ipc_connected(&ipc) && fe_now_mono() >= next_ipc_status) {
             next_ipc_status = fe_now_mono() + 1.0;
+            wake_sherpa_stats_t sh_st;
+            wake_sherpa_stats(&wake, &sh_st);
             struct ipc_status st = {
                 .in_speech = vad.in_speech,
                 .floor_db = vad.floor_db,
@@ -946,7 +972,7 @@ int frontend_run(const frontend_config_t *cfg)
                 .mww_trigger_lane = wake.trigger_lane,
                 .mww_triggers = wake.triggers,
                 .mww_rejects = wake.rejects,
-                .sherpa_confirm = wake.sherpa_confirm,
+                .sherpa_confirm = sh_st.confirm,
                 .frames = frames, .wakes = wake.wakes,
                 .segments = vad.segments, .xruns = xruns,
             };
@@ -996,6 +1022,8 @@ int frontend_run(const frontend_config_t *cfg)
             int trig_lane = wake.pending_lane;
             wake.pending = 0;
             wake.pending_lane = -1;
+            wake_sherpa_stats_t sh_st;
+            wake_sherpa_stats(&wake, &sh_st);
             int suppressed = vad.phase != VAD_RUN || now < wake.cooldown_until ||
                 ipc.mode == IPC_MODE_SESSION || ipc.mode == IPC_MODE_MUTED ||
                 fe_now_mono() < ipc.suppress_until;
@@ -1004,7 +1032,7 @@ int frontend_run(const frontend_config_t *cfg)
                        trig_lane, selector.selected,
                        vad.phase, wake.cooldown_until - now,
                        ipc_mode_name(ipc.mode));
-            } else if (wake.sherpa_confirm && !wake_sherpa_ready(&wake)) {
+            } else if (sh_st.confirm && !sh_st.ready) {
                 /* Confirm switch ON but sherpa still loading
                  * (10.7 s observed after a frontend restart):
                  * degrade to mww-direct instead of discarding
@@ -1019,7 +1047,7 @@ int frontend_run(const frontend_config_t *cfg)
                        trig_lane, wake.last_prob, wake.last_avg);
                 fire_wake(cfg, now, "mww-direct", &snap, 1,
                           &flash_start, &flash_until);
-            } else if (wake.sherpa_confirm) {
+            } else if (sh_st.confirm) {
                 gain_snap_t snap = gain_snapshot();
                 /* Confirm switch ON: no wake until sherpa
                  * confirms - but the decode runs on the worker
@@ -1140,33 +1168,37 @@ int frontend_run(const frontend_config_t *cfg)
          * session/mute is not checked afterwards. */
         if (ipc.mode == IPC_MODE_SESSION || ipc.mode == IPC_MODE_MUTED)
             sherpa_seg_next_check = 0;
-        if (wake.sherpa_confirm && wake_sherpa_ready(&wake) &&
-            now >= wake.cooldown_until &&
-            ipc.mode != IPC_MODE_SESSION && ipc.mode != IPC_MODE_MUTED &&
-            fe_now_mono() >= ipc.suppress_until &&
-            ((vad.in_speech && now - vad.speech_start_t >= 0.8 &&
-              now >= sherpa_seg_next_check) ||
-             (!vad.in_speech && sherpa_seg_next_check > 0))) {
-            int seg_end_check = !vad.in_speech;
-            long backlog = cap.mic_recv_total - cap.mic_total;
-            if (!seg_end_check && backlog > RATE / 10) {
-                /* Capture is behind: shed the expendable
-                 * fallback check first, retry shortly. */
-                sherpa_skip_backlog++;
-                sherpa_seg_next_check =
-                    now + 0.5;
-            } else {
-                gain_snap_t snap = gain_snapshot();
-                long epoch = wake_sherpa_submit(
-                    &wake, WAKE_SHERPA_SEGMENT,
-                    seg_end_check, -1, now);
-                if (epoch > 0) {
-                    sherpa_snap = snap;
-                    sherpa_snap_epoch = epoch;
+        {
+            wake_sherpa_stats_t sh_st;
+            wake_sherpa_stats(&wake, &sh_st);
+            if (sh_st.confirm && sh_st.ready &&
+                now >= wake.cooldown_until &&
+                ipc.mode != IPC_MODE_SESSION && ipc.mode != IPC_MODE_MUTED &&
+                fe_now_mono() >= ipc.suppress_until &&
+                ((vad.in_speech && now - vad.speech_start_t >= 0.8 &&
+                  now >= sherpa_seg_next_check) ||
+                 (!vad.in_speech && sherpa_seg_next_check > 0))) {
+                int seg_end_check = !vad.in_speech;
+                long backlog = cap.mic_recv_total - cap.mic_total;
+                if (!seg_end_check && backlog > RATE / 10) {
+                    /* Capture is behind: shed the expendable
+                     * fallback check first, retry shortly. */
+                    sherpa_skip_backlog++;
+                    sherpa_seg_next_check =
+                        now + 0.5;
+                } else {
+                    gain_snap_t snap = gain_snapshot();
+                    long epoch = wake_sherpa_submit(
+                        &wake, WAKE_SHERPA_SEGMENT,
+                        seg_end_check, -1, now);
+                    if (epoch > 0) {
+                        sherpa_snap = snap;
+                        sherpa_snap_epoch = epoch;
+                    }
+                    sherpa_seg_next_check = seg_end_check ? 0 :
+                        now + wake_sherpa_segment_interval(
+                                  sh_st.decode_ms_last);
                 }
-                sherpa_seg_next_check = seg_end_check ? 0 :
-                    now + wake_sherpa_segment_interval(
-                              wake.sherpa_decode_ms_last);
             }
         }
 
@@ -1184,6 +1216,8 @@ int frontend_run(const frontend_config_t *cfg)
 
         if (cfg->stats_sec > 0 && fe_now_mono() >= next_stats) {
             next_stats = fe_now_mono() + cfg->stats_sec;
+            wake_sherpa_stats_t sh_st;
+            wake_sherpa_stats(&wake, &sh_st);
             double erle_win = (win_aec_frames > 0 && win_clean_ss > 0) ?
                 10.0 * log10(win_raw_ss / win_clean_ss) : 0.0;
             double erle_cum = aec_mc_erle_cum_db(&aec);
@@ -1198,9 +1232,9 @@ int frontend_run(const frontend_config_t *cfg)
                    erle_cum, aec.cum_frames * FRAME / (double)RATE,
                    cap.ref_total - cap.mic_recv_total,
                    cap.mic_recv_total - cap.mic_total, backlog_max,
-                   wake.sherpa_decodes, wake.sherpa_skipped_busy,
-                   sherpa_skip_backlog, wake.sherpa_decode_ms_last,
-                   wake.sherpa_decode_ms_max, cap.ref_zero_fill,
+                   sh_st.decodes, sh_st.skipped_busy,
+                   sherpa_skip_backlog, sh_st.decode_ms_last,
+                   sh_st.decode_ms_max, cap.ref_zero_fill,
                    cap.ref_wait_timeouts,
                    vad.events, vad.segments, wake.wakes,
                    xruns, frames, wake.lanes_ready ? "on" : "off", wake.last_prob,

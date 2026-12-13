@@ -40,22 +40,21 @@ typedef struct {
 } ShResult;
 
 /* Worker-thread only: dlopen + create the keyword spotter.
- * Loading takes seconds (model files over NFS/Wi-Fi plus
- * ONNX session init; measured 14.7 s at boot), which is why
- * it must never run in the capture loop. */
-static int sherpa_load(wake_t *w)
+ * Returns the new spotter pointer (caller publishes w->sh_spotter
+ * under w->sherpa_mu), or NULL on failure. */
+static const void *sherpa_load(wake_t *w)
 {
-    if (w->sh_spotter) return 0;
+    if (w->sh_spotter) return w->sh_spotter;
     w->sh_lib = dlopen("/usr/local/lib/wake/libsherpa-onnx-c-api.so",
                     RTLD_NOW | RTLD_LOCAL);
     if (!w->sh_lib) {
         fe_log("SHERPA_LOAD_FAILED dlopen: %s", dlerror());
-        return -1;
+        return NULL;
     }
 #define SH_SYM(name, sym) do { \
         *(void **)(&name) = dlsym(w->sh_lib, sym); \
         if (!name) { fe_log("SHERPA_LOAD_FAILED dlsym %s", sym); \
-                     dlclose(w->sh_lib); w->sh_lib = NULL; return -1; } \
+                     dlclose(w->sh_lib); w->sh_lib = NULL; return NULL; } \
     } while (0)
     SH_SYM(w->sh_create_spotter, "SherpaOnnxCreateKeywordSpotter");
     SH_SYM(w->sh_destroy_spotter, "SherpaOnnxDestroyKeywordSpotter");
@@ -94,19 +93,18 @@ static int sherpa_load(wake_t *w)
     if (!spotter) {
         fe_log("SHERPA_LOAD_FAILED spotter create");
         dlclose(w->sh_lib); w->sh_lib = NULL;
-        return -1;
+        return NULL;
     }
-    w->sh_spotter = spotter;
     fe_log("SHERPA_LOADED version=%s load_ms=%.0f (confirm switch on)",
           w->sh_version(), (fe_now_mono() - t0) * 1000.0);
-    return 0;
+    return spotter;
 }
 
-/* Worker-thread only. */
-static void sherpa_unload(wake_t *w)
+/* Worker-thread only: destroy spotter and dlclose (caller clears
+ * w->sh_spotter under w->sherpa_mu first). */
+static void sherpa_unload(wake_t *w, const void *spotter)
 {
-    if (w->sh_spotter) w->sh_destroy_spotter(w->sh_spotter);
-    w->sh_spotter = NULL;
+    if (spotter) w->sh_destroy_spotter(spotter);
     if (w->sh_lib) dlclose(w->sh_lib);
     w->sh_lib = NULL;
     malloc_trim(0);
@@ -168,17 +166,21 @@ static void *sherpa_worker(void *arg)
     pthread_mutex_lock(&w->sherpa_mu);
     for (;;) {
         if (w->sherpa_stop) {
+            const void *old = w->sh_spotter;
+            w->sh_spotter = NULL;
             pthread_mutex_unlock(&w->sherpa_mu);
-            if (w->sh_spotter) sherpa_unload(w);
+            if (old) sherpa_unload(w, old);
             return NULL;
         }
         if (w->sherpa_confirm && !w->sh_spotter) {
             w->sherpa_loading = 1;
             pthread_mutex_unlock(&w->sherpa_mu);
-            int rc = sherpa_load(w);
+            const void *spotter = sherpa_load(w);
             pthread_mutex_lock(&w->sherpa_mu);
             w->sherpa_loading = 0;
-            if (rc != 0) {
+            if (spotter) {
+                w->sh_spotter = spotter;
+            } else {
                 /* Do not retry-loop a broken load; the switch
                  * reports off until the user toggles it. */
                 w->sherpa_confirm = 0;
@@ -187,10 +189,12 @@ static void *sherpa_worker(void *arg)
             continue;
         }
         if (!w->sherpa_confirm && w->sh_spotter) {
+            const void *old = w->sh_spotter;
+            w->sh_spotter = NULL;
             w->job_pending = 0;
             w->result_ready = 0;
             pthread_mutex_unlock(&w->sherpa_mu);
-            sherpa_unload(w);
+            sherpa_unload(w, old);
             pthread_mutex_lock(&w->sherpa_mu);
             continue;
         }
@@ -248,8 +252,15 @@ long wake_sherpa_submit(wake_t *w, int kind, int seg_end,
         return 0;
     }
     if (w->job_pending) {
-        /* Confirm / segment-end replaces a pending segment
-         * job (the only kind that can be pending here). */
+        /* Never let a segment-end fallback overwrite a pending
+         * latency-sensitive MWW confirm job. */
+        if (w->job_kind == WAKE_SHERPA_CONFIRM &&
+            kind == WAKE_SHERPA_SEGMENT) {
+            w->sherpa_skipped_busy++;
+            pthread_mutex_unlock(&w->sherpa_mu);
+            return 0;
+        }
+        /* Confirm / segment-end replaces a pending segment job. */
         w->sherpa_skipped_busy++;
     }
     /* Confirm audio source: the triggering lane's beam ring
@@ -329,7 +340,27 @@ void wake_sherpa_preset(wake_t *w)
     pthread_mutex_unlock(&w->sherpa_mu);
 }
 
-int wake_sherpa_ready(const wake_t *w) { return w->sh_spotter != NULL; }
+int wake_sherpa_ready(const wake_t *w)
+{
+    pthread_mutex_t *mu = (pthread_mutex_t *)&w->sherpa_mu;
+    pthread_mutex_lock(mu);
+    int ready = w->sh_spotter != NULL;
+    pthread_mutex_unlock(mu);
+    return ready;
+}
+
+void wake_sherpa_stats(const wake_t *w, wake_sherpa_stats_t *out)
+{
+    pthread_mutex_t *mu = (pthread_mutex_t *)&w->sherpa_mu;
+    pthread_mutex_lock(mu);
+    out->confirm = w->sherpa_confirm;
+    out->ready = w->sh_spotter != NULL;
+    out->decodes = w->sherpa_decodes;
+    out->skipped_busy = w->sherpa_skipped_busy;
+    out->decode_ms_last = w->sherpa_decode_ms_last;
+    out->decode_ms_max = w->sherpa_decode_ms_max;
+    pthread_mutex_unlock(mu);
+}
 
 int wake_init(wake_t *w, const char *model_path, double cutoff,
               int window, double gain_db, int sherpa_preset,
@@ -384,7 +415,9 @@ void wake_destroy(wake_t *w)
         pthread_join(w->sherpa_thread, NULL);
         w->sherpa_thread_started = 0;
     } else if (w->sh_spotter) {
-        sherpa_unload(w);
+        const void *old = w->sh_spotter;
+        w->sh_spotter = NULL;
+        sherpa_unload(w, old);
     }
     for (int k = 0; k < WAKE_MAX_LANES; k++)
         if (w->lanes[k].mww) mww_destroy(w->lanes[k].mww);
