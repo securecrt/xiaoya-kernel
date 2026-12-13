@@ -951,14 +951,27 @@ int frontend_run(const frontend_config_t *cfg)
                        trig_lane, selector.selected,
                        vad.phase, wake.cooldown_until - now,
                        ipc_mode_name(ipc.mode));
+            } else if (wake.sherpa_confirm && !wake_sherpa_ready(&wake)) {
+                /* Confirm switch ON but sherpa still loading
+                 * (10.7 s observed after a frontend restart):
+                 * degrade to mww-direct instead of discarding
+                 * the trigger. Queueing would fire the wake
+                 * ~10 s late; rejecting loses the shout
+                 * entirely (2026-12-12 16:42, prob 0.996
+                 * rejected). The window is bounded by load
+                 * completion and logged truthfully. */
+                gain_snap_t snap = gain_snapshot();
+                fe_log("MWW_DIRECT lane=%d sherpa loading, "
+                       "confirm unavailable prob=%.3f avg=%.3f",
+                       trig_lane, wake.last_prob, wake.last_avg);
+                fire_wake(cfg, now, "mww-direct", &snap, 1,
+                          &flash_start, &flash_until);
             } else if (wake.sherpa_confirm) {
                 gain_snap_t snap = gain_snapshot();
                 /* Confirm switch ON: no wake until sherpa
                  * confirms - but the decode runs on the worker
                  * thread; capture keeps flowing and the result
-                 * is applied when it lands (below). A submit
-                 * failure means sherpa is not loaded yet, which
-                 * rejects exactly as the old inline check did. */
+                 * is applied when it lands (below). */
                 /* Confirm audio = triggering lane's ring
                  * (wake.h): selector mono is the cut-up
                  * stream this topology exists to bypass. */
@@ -969,9 +982,13 @@ int frontend_run(const frontend_config_t *cfg)
                     sherpa_snap_epoch = confirm_epoch;
                 }
                 if (confirm_epoch == 0) {
-                    wake.rejects++;
-                    fe_log("MWW_REJECT lane=%d sherpa not ready (rejects=%ld)",
-                           trig_lane, wake.rejects);
+                    /* Raced the load/unload: same degrade as
+                     * the not-ready branch above, never drop. */
+                    fe_log("MWW_DIRECT lane=%d sherpa submit "
+                           "unavailable prob=%.3f avg=%.3f",
+                           trig_lane, wake.last_prob, wake.last_avg);
+                    fire_wake(cfg, now, "mww-direct", &snap, 1,
+                              &flash_start, &flash_until);
                 } else {
                     fe_log("MWW_CONFIRM_PENDING epoch=%ld lane=%d sel=%d prob=%.3f avg=%.3f",
                            confirm_epoch, trig_lane, selector.selected,
