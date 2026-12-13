@@ -1,7 +1,7 @@
 # 小雅构建手册（BUILD.md）
 
 > **最新架构更正（2026-12-12 / 2026-12-13）**：
-> 1. 音箱已切为**完全本地 UBI NAND 启动**（`xiaoya_root=ubi`，`/` = `ubi0:rootfs` 可写 `ubifs`，`/data` = `ubi0:data` 持久化配置，不再依赖 NFS）。新刷机规矩：`mtd3`（recovery）保留为纯 ramdisk 救砖保命符（非必要不再刷），新内核（≤10MiB）直接刷 **`mtd4`（boot）** 并 `nanddump` 回读校验，重启使用 `/usr/local/bin/reboot`。详见 `PROGRESS-2026-12-12.md`。
+> 1. 音箱已切为**完全本地 UBI NAND 启动**（`xiaoya_root=ubi`，`/` = `ubi0:rootfs` **默认只读 `ro`** `ubifs`，热更时 `mount -o remount,rw /`；`/data` = `ubi0:data` 持久化配置与蓝牙配对，不再依赖 NFS）。新刷机规矩：`mtd3`（recovery）保留为纯 ramdisk 救砖保命符（非必要不再刷），新内核（≤10MiB）直接刷 **`mtd4`（boot）** 并 `nanddump` 回读校验，重启使用 `/usr/local/bin/reboot`。详见 `PROGRESS-2026-12-12.md`、`PROGRESS-2026-12-13.md`。
 > 2. 唤醒为**纯 microWakeWord 8 波束直通、单唤醒词「小雅小雅」**（`build-xiaoya-frontend.sh` 不链接 sherpa，且 `libtensorflowlite_c.so` 已常驻 `rootfs/overlay/usr/local/lib/wake/`）；音乐播放已改为**音箱本地 MP4/AAC 解封装 + `faad` + 重采样**（非 `/stream.pcm`）。
 > 3. 2026-12-13 完成全栈审计与 Batch 1 稳定性/CPU 加固，详见 `PROGRESS-2026-12-13.md`。
 

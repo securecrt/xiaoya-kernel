@@ -48,11 +48,14 @@ esac
 # bind-mounted over the rootfs paths. First boot seeds it from
 # the rootfs copies. In NFS development mode UBI is not attached
 # and configs simply stay on the NFS root.
+# Ensure /run/resolv.conf exists for symlinked /etc/resolv.conf on ro rootfs.
+[ -f /run/resolv.conf ] || : > /run/resolv.conf
+
 if [ -e /dev/ubi0_1 ]; then
-    mkdir -p /data
+    [ -d /data ] || mkdir -p /data
     if mount -t ubifs ubi0:data /data; then
         echo "[rootfs-init] data volume mounted on /data"
-        mkdir -p /data/xiaoya/etc-xiaoya /data/xiaoya/dropbear
+        mkdir -p /data/xiaoya/etc-xiaoya /data/xiaoya/dropbear /data/xiaoya/bluetooth
         if [ ! -f /data/xiaoya/etc-xiaoya/config.json ]; then
             cp -a /etc/xiaoya/. /data/xiaoya/etc-xiaoya/ 2>/dev/null
             echo "[rootfs-init] seeded /data/xiaoya/etc-xiaoya from rootfs"
@@ -67,10 +70,15 @@ if [ -e /dev/ubi0_1 ]; then
             cp -a /etc/dropbear/. /data/xiaoya/dropbear/ 2>/dev/null
             echo "[rootfs-init] seeded dropbear hostkey to data"
         fi
+        if [ -z "$(ls -A /data/xiaoya/bluetooth 2>/dev/null)" ] && \
+           [ -d /var/lib/bluetooth ]; then
+            cp -a /var/lib/bluetooth/. /data/xiaoya/bluetooth/ 2>/dev/null
+        fi
         mount --bind /data/xiaoya/etc-xiaoya /etc/xiaoya
         mount --bind /data/xiaoya/dropbear /etc/dropbear
+        [ -d /var/lib/bluetooth ] && mount --bind /data/xiaoya/bluetooth /var/lib/bluetooth
         if [ -f /data/xiaoya/wpa_supplicant.conf ]; then
-            touch /etc/wpa_supplicant.conf
+            [ -e /etc/wpa_supplicant.conf ] || touch /etc/wpa_supplicant.conf
             mount --bind /data/xiaoya/wpa_supplicant.conf \
                 /etc/wpa_supplicant.conf
         fi

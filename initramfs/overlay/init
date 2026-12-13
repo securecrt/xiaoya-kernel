@@ -103,8 +103,8 @@ if [ "$ubi_mode" = 1 ]; then
         log "ERROR: no MTD partition labelled 'system'"
     elif ! ubiattach -m "$mtdnum" -d 0; then
         log "ERROR: ubiattach -m $mtdnum failed (see above)"
-    elif ! mount -t ubifs ubi0:rootfs /mnt/rootfs; then
-        log "ERROR: mount ubi0:rootfs failed (see above)"
+    elif ! mount -t ubifs -o ro ubi0:rootfs /mnt/rootfs; then
+        log "ERROR: mount ubi0:rootfs (ro) failed (see above)"
     else
         switch_to /mnt/rootfs
     fi

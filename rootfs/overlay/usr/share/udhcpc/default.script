@@ -37,10 +37,12 @@ case "$1" in
         ip route replace default via "$router" dev "$interface" 2>>"$LOG"
     fi
     if [ -n "$dns" ]; then
-        tmp=/etc/resolv.conf.tmp.$$
+        target=/run/resolv.conf
+        [ -L /etc/resolv.conf ] || target=/etc/resolv.conf
+        tmp="${target}.tmp.$$"
         : >"$tmp" 2>/dev/null
         for d in $dns; do echo "nameserver $d" >>"$tmp"; done
-        mv "$tmp" /etc/resolv.conf 2>/dev/null || rm -f "$tmp"
+        mv "$tmp" "$target" 2>/dev/null || rm -f "$tmp"
     fi
     if [ -n "$ntpsrv" ]; then
         echo "$ntpsrv" >/run/ntp-servers 2>/dev/null
