@@ -706,6 +706,7 @@ int frontend_run(const frontend_config_t *cfg)
         if (ipc.mode == IPC_MODE_SESSION &&
             prev_ipc_mode != IPC_MODE_SESSION) {
             apply_manual_gain();
+            aec_mc_set_session(&aec, 1);
             if (active_beam < 0 && beam.mode == BEAM_EIGHT) {
                 active_beam = selector.selected;
                 fe_log("BEAM_LOCK lane=%d source=manual-session sel=%d",
@@ -713,9 +714,12 @@ int frontend_run(const frontend_config_t *cfg)
             }
         }
         if (ipc.mode != IPC_MODE_SESSION &&
-            prev_ipc_mode == IPC_MODE_SESSION && active_beam >= 0) {
-            fe_log("BEAM_UNLOCK lane=%d session ended", active_beam);
-            active_beam = -1;
+            prev_ipc_mode == IPC_MODE_SESSION) {
+            aec_mc_set_session(&aec, 0);
+            if (active_beam >= 0) {
+                fe_log("BEAM_UNLOCK lane=%d session ended", active_beam);
+                active_beam = -1;
+            }
         }
         prev_ipc_mode = ipc.mode;
         ipc.kill_segment = 0; /* mode change: mww suppression is modal */

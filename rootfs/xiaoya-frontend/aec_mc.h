@@ -102,10 +102,11 @@
                                         playback - 8.5) */
 #define AEC_STAGE_DOWN_PEAK 0.9   /* staged peak: step down */
 #define AEC_STAGE_UP_PEAK   0.05  /* staged peak: quiet */
-#define AEC_STAGE_UP_BLOCKS 1875  /* 30 s of quiet to step up (must exceed
-                                   * inter-turn user speech pauses so high-vol
-                                   * conversations never oscillate 1.0<->0.25
-                                   * on the first syllable of each TTS turn) */
+#define AEC_STAGE_UP_BLOCKS 125   /* 2 s of idle quiet to step back up to 1.0 */
+#define AEC_STAGE_SESSION   0.25  /* deterministic session scale: gives 12 dB
+                                   * headroom for vol=220 (peak ~1.64FS) from
+                                   * the very first syllable with zero mid-word
+                                   * step-down transients */
 #define AEC_STAGE_MIN       (1.0 / 64.0)
 #define REF_ACTIVE_DB (-78.0)        /* loopback silence is
                                         digital zero; anything
@@ -137,6 +138,7 @@ typedef struct {
     int engaged;       /* reference active within hold window */
     double stage_scale;     /* current staging scale (<=1) */
     int stage_quiet_blocks; /* quiet blocks at this scale */
+    int stage_locked;       /* 1 during IPC_MODE_SESSION: never step up */
     int ref_hold;      /* frames of engagement left */
     long frames, bypass_frames, ref_active_frames;
     long aec_blocks, queue_underruns;
@@ -166,6 +168,7 @@ int aec_mc_start(aec_mc_t *a);
  * path when AEC is off/unavailable) + queues. */
 void aec_mc_pre_init(aec_mc_t *a);
 void aec_mc_destroy(aec_mc_t *a);
+void aec_mc_set_session(aec_mc_t *a, int in_session);
 /* Reference-activity update (playback flag for status; does not gate AEC or beam). Returns 1 when
  * this frame's reference carries energy. */
 int aec_mc_ref_update(aec_mc_t *a, double ref_rms_db);

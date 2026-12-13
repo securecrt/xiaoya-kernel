@@ -28,7 +28,7 @@ static void aec_destroy_states(aec_mc_t *a)
 
 static void aec_reset_queues(aec_mc_t *a)
 {
-    a->stage_scale = 1.0;
+    a->stage_scale = a->stage_locked ? AEC_STAGE_SESSION : 1.0;
     a->stage_quiet_blocks = 0;
     a->in_len = 0;
     memset(a->out_ch, 0, sizeof a->out_ch);
@@ -123,6 +123,16 @@ void aec_mc_destroy(aec_mc_t *a)
     aec_destroy_states(a);
 }
 
+void aec_mc_set_session(aec_mc_t *a, int in_session)
+{
+    a->stage_locked = in_session ? 1 : 0;
+    a->stage_quiet_blocks = 0;
+    if (in_session && a->stage_scale > AEC_STAGE_SESSION) {
+        a->stage_scale = AEC_STAGE_SESSION;
+        fe_log("AEC_STAGE scale=%.4f (session lock)", a->stage_scale);
+    }
+}
+
 int16_t aec_mc_stage_s16(double v, double gain, double scale)
 {
     double s = v * gain * scale * 32768.0;
@@ -192,7 +202,7 @@ static void aec_block(aec_mc_t *a, double aec_gain, double ref_gain)
                 a->stage_scale >= 0.5 / 32767.0) {
             ref_zero = 0; break;
         }
-    if (a->stage_scale < 1.0 && ref_zero &&
+    if (!a->stage_locked && a->stage_scale < 1.0 && ref_zero &&
         peak * a->stage_scale < AEC_STAGE_UP_PEAK) {
         if (++a->stage_quiet_blocks >= AEC_STAGE_UP_BLOCKS) {
             a->stage_scale *= 4.0;
