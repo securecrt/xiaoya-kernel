@@ -60,9 +60,10 @@ rm -f "$XK/modules-stage/lib/modules/$KVER"/modules.builtin \
 echo "modules: $(find modules-stage/lib/modules -name '*.ko*' | wc -l) kver=$KVER"
 du -sh modules-stage/lib/modules
 
-# 2. initramfs with modules injected
+# 2. initramfs with modules injected (SLIM_UBI=1 for production boot;
+#    full Wi-Fi/SSH rescue lives in recovery mtd3)
 cd "$XK/initramfs"
-MODULES_DIR="$XK/modules-stage/lib/modules" OUT="$XK/out/initramfs-m1.cpio.xz" ./build-initramfs.sh
+SLIM_UBI="${SLIM_UBI:-1}" MODULES_DIR="$XK/modules-stage/lib/modules" OUT="$XK/out/initramfs-m1.cpio.xz" ./build-initramfs.sh
 ls -la "$XK/out/initramfs-m1.cpio.xz"
 
 # 3. DTB (rebuild in case DTS changed)

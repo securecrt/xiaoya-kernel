@@ -23,6 +23,7 @@ set -eu
 cd "$(dirname "$0")"
 VENDOR_ROOTFS="${VENDOR_ROOTFS:-$HOME/workspace/xiaoya-re/rootfs}"
 OUT="${OUT:-$PWD/initramfs.cpio.xz}"
+SLIM_UBI="${SLIM_UBI:-0}"
 STAGE="$PWD/.stage"
 R="$VENDOR_ROOTFS"
 [ -x "$R/bin/busybox" ] || { echo "vendor rootfs not found at $R" >&2; exit 1; }
@@ -55,56 +56,80 @@ shuf nproc \
 for a in $APPLETS; do ln -sf busybox "$STAGE/bin/$a"; done
 ln -sf ../bin/busybox "$STAGE/sbin/init"  # fallback only; /init is real init
 
-# --- vendor tools (MTD set + wifi + audio + debug) ---
-cp -a --no-preserve=ownership "$R/bin/dmesg"            "$STAGE/bin/dmesg"
-for t in ubiattach ubidetach ubinfo mtdinfo nanddump flash_erase nandwrite \
-         wpa_supplicant wpa_cli; do
-    cp -a --no-preserve=ownership "$R/usr/sbin/$t" "$STAGE/usr/sbin/$t"
-done
-for t in arecord aplay amixer tinymix tinypcminfo tinyplay tinycap kmod strace; do
-    cp -a --no-preserve=ownership "$R/usr/bin/$t" "$STAGE/usr/bin/$t"
-done
-for a in modprobe insmod rmmod lsmod depmod modinfo; do
-    ln -sf ../usr/bin/kmod "$STAGE/sbin/$a"
-    ln -sf kmod "$STAGE/usr/bin/$a"
-done
-# Deliberately NOT included: ubiformat, ubimkvol, ubiupdatevol,
-# mtd_debug, wl (dhd-ioctl only, useless with brcmfmac),
-# hostapd (AP mode is post-M1).
+# --- vendor tools ---
+if [ "$SLIM_UBI" = "1" ]; then
+    echo "initramfs mode: SLIM_UBI (production boot: busybox + ubiattach + kmod + fw + modules)"
+    cp -a --no-preserve=ownership "$R/usr/sbin/ubiattach" "$STAGE/usr/sbin/ubiattach"
+    cp -a --no-preserve=ownership "$R/usr/bin/kmod"       "$STAGE/usr/bin/kmod"
+    for a in modprobe insmod rmmod lsmod depmod modinfo; do
+        ln -sf ../usr/bin/kmod "$STAGE/sbin/$a"
+        ln -sf kmod "$STAGE/usr/bin/$a"
+    done
 
-# --- glibc 2.23 + library closure (verified via readelf NEEDED) ---
-# /lib: loader, libc, libm, libpthread, libdl, librt, libgcc_s, NSS
-for l in ld-2.23.so libc-2.23.so libm-2.23.so libpthread-2.23.so \
-         libdl-2.23.so librt-2.23.so libgcc_s.so.1 \
-         libnss_dns-2.23.so libnss_files-2.23.so libresolv-2.23.so; do
-    cp -a --no-preserve=ownership "$R/lib/$l" "$STAGE/lib/$l"
-done
-ln -sf ld-2.23.so          "$STAGE/lib/ld-linux-aarch64.so.1"
-ln -sf libc-2.23.so        "$STAGE/lib/libc.so.6"
-ln -sf libm-2.23.so        "$STAGE/lib/libm.so.6"
-ln -sf libpthread-2.23.so  "$STAGE/lib/libpthread.so.0"
-ln -sf libdl-2.23.so       "$STAGE/lib/libdl.so.2"
-ln -sf librt-2.23.so       "$STAGE/lib/librt.so.1"
-ln -sf libnss_dns-2.23.so  "$STAGE/lib/libnss_dns.so.2"
-ln -sf libnss_files-2.23.so "$STAGE/lib/libnss_files.so.2"
-ln -sf libresolv-2.23.so    "$STAGE/lib/libresolv.so.2"
-ln -sf lib                  "$STAGE/lib64"
-# /usr/lib: alsa, nl, ssl/crypto (wpa_supplicant), z/lzma (kmod)
-cp -a --no-preserve=ownership "$R/usr/lib/libasound.so.2.0.0"       "$STAGE/usr/lib/"
-ln -sf libasound.so.2.0.0 "$STAGE/usr/lib/libasound.so.2"
-cp -a --no-preserve=ownership "$R/usr/lib/libnl-3.so.200.22.0"      "$STAGE/usr/lib/"
-cp -a --no-preserve=ownership "$R/usr/lib/libnl-genl-3.so.200.22.0" "$STAGE/usr/lib/"
-ln -sf libnl-3.so.200.22.0      "$STAGE/usr/lib/libnl-3.so.200"
-ln -sf libnl-genl-3.so.200.22.0 "$STAGE/usr/lib/libnl-genl-3.so.200"
-cp -a --no-preserve=ownership "$R/usr/lib/libssl.so.1.0.0" "$R/usr/lib/libcrypto.so.1.0.0" "$STAGE/usr/lib/"
-cp -a --no-preserve=ownership "$R/usr/lib/libz.so.1.2.11" "$R/usr/lib/liblzma.so.5.2.3"    "$STAGE/usr/lib/"
-ln -sf libz.so.1.2.11    "$STAGE/usr/lib/libz.so.1"
-ln -sf liblzma.so.5.2.3  "$STAGE/usr/lib/liblzma.so.5"
-# ld.so.conf so the loader finds /usr/lib without ld.so.cache
-printf '/lib\n/usr/lib\n' > "$STAGE/etc/ld.so.conf"
+    # Minimal glibc + kmod/ubiattach closure (verified via readelf -d NEEDED)
+    for l in ld-2.23.so libc-2.23.so libpthread-2.23.so; do
+        cp -a --no-preserve=ownership "$R/lib/$l" "$STAGE/lib/$l"
+    done
+    ln -sf ld-2.23.so         "$STAGE/lib/ld-linux-aarch64.so.1"
+    ln -sf libc-2.23.so       "$STAGE/lib/libc.so.6"
+    ln -sf libpthread-2.23.so "$STAGE/lib/libpthread.so.0"
+    ln -sf lib                "$STAGE/lib64"
+    cp -a --no-preserve=ownership "$R/usr/lib/libz.so.1.2.11" "$R/usr/lib/liblzma.so.5.2.3" "$STAGE/usr/lib/"
+    ln -sf libz.so.1.2.11    "$STAGE/usr/lib/libz.so.1"
+    ln -sf liblzma.so.5.2.3  "$STAGE/usr/lib/liblzma.so.5"
+    printf '/lib\n/usr/lib\n' > "$STAGE/etc/ld.so.conf"
+else
+    # Full M1 dev/rescue set (MTD + wifi + audio + debug)
+    cp -a --no-preserve=ownership "$R/bin/dmesg"            "$STAGE/bin/dmesg"
+    for t in ubiattach ubidetach ubinfo mtdinfo nanddump flash_erase nandwrite \
+             wpa_supplicant wpa_cli; do
+        cp -a --no-preserve=ownership "$R/usr/sbin/$t" "$STAGE/usr/sbin/$t"
+    done
+    for t in arecord aplay amixer tinymix tinypcminfo tinyplay tinycap kmod strace; do
+        cp -a --no-preserve=ownership "$R/usr/bin/$t" "$STAGE/usr/bin/$t"
+    done
+    for a in modprobe insmod rmmod lsmod depmod modinfo; do
+        ln -sf ../usr/bin/kmod "$STAGE/sbin/$a"
+        ln -sf kmod "$STAGE/usr/bin/$a"
+    done
+    # Deliberately NOT included: ubiformat, ubimkvol, ubiupdatevol,
+    # mtd_debug, wl (dhd-ioctl only, useless with brcmfmac),
+    # hostapd (AP mode is post-M1).
 
-# --- alsa config (minimal: alsa.conf only; use hw:X,Y explicitly) ---
-cp -a --no-preserve=ownership "$R/usr/share/alsa/alsa.conf" "$STAGE/usr/share/alsa/alsa.conf"
+    # --- glibc 2.23 + library closure (verified via readelf NEEDED) ---
+    # /lib: loader, libc, libm, libpthread, libdl, librt, libgcc_s, NSS
+    for l in ld-2.23.so libc-2.23.so libm-2.23.so libpthread-2.23.so \
+             libdl-2.23.so librt-2.23.so libgcc_s.so.1 \
+             libnss_dns-2.23.so libnss_files-2.23.so libresolv-2.23.so; do
+        cp -a --no-preserve=ownership "$R/lib/$l" "$STAGE/lib/$l"
+    done
+    ln -sf ld-2.23.so          "$STAGE/lib/ld-linux-aarch64.so.1"
+    ln -sf libc-2.23.so        "$STAGE/lib/libc.so.6"
+    ln -sf libm-2.23.so        "$STAGE/lib/libm.so.6"
+    ln -sf libpthread-2.23.so  "$STAGE/lib/libpthread.so.0"
+    ln -sf libdl-2.23.so       "$STAGE/lib/libdl.so.2"
+    ln -sf librt-2.23.so       "$STAGE/lib/librt.so.1"
+    ln -sf libnss_dns-2.23.so  "$STAGE/lib/libnss_dns.so.2"
+    ln -sf libnss_files-2.23.so "$STAGE/lib/libnss_files.so.2"
+    ln -sf libresolv-2.23.so    "$STAGE/lib/libresolv.so.2"
+    ln -sf lib                  "$STAGE/lib64"
+    # /usr/lib: alsa, nl, ssl/crypto (wpa_supplicant), z/lzma (kmod)
+    cp -a --no-preserve=ownership "$R/usr/lib/libasound.so.2.0.0"       "$STAGE/usr/lib/"
+    ln -sf libasound.so.2.0.0 "$STAGE/usr/lib/libasound.so.2"
+    cp -a --no-preserve=ownership "$R/usr/lib/libnl-3.so.200.22.0"      "$STAGE/usr/lib/"
+    cp -a --no-preserve=ownership "$R/usr/lib/libnl-genl-3.so.200.22.0" "$STAGE/usr/lib/"
+    ln -sf libnl-3.so.200.22.0      "$STAGE/usr/lib/libnl-3.so.200"
+    ln -sf libnl-genl-3.so.200.22.0 "$STAGE/usr/lib/libnl-genl-3.so.200"
+    cp -a --no-preserve=ownership "$R/usr/lib/libssl.so.1.0.0" "$R/usr/lib/libcrypto.so.1.0.0" "$STAGE/usr/lib/"
+    cp -a --no-preserve=ownership "$R/usr/lib/libz.so.1.2.11" "$R/usr/lib/liblzma.so.5.2.3"    "$STAGE/usr/lib/"
+    ln -sf libz.so.1.2.11    "$STAGE/usr/lib/libz.so.1"
+    ln -sf liblzma.so.5.2.3  "$STAGE/usr/lib/liblzma.so.5"
+    # ld.so.conf so the loader finds /usr/lib without ld.so.cache
+    printf '/lib\n/usr/lib\n' > "$STAGE/etc/ld.so.conf"
+
+    # --- alsa config (minimal: alsa.conf only; use hw:X,Y explicitly) ---
+    cp -a --no-preserve=ownership "$R/usr/share/alsa/alsa.conf" "$STAGE/usr/share/alsa/alsa.conf"
+fi
 
 # --- firmware: AP6212/BCM43438 only (SDIO 0xa9a6 confirmed on
 # stock 2026-12-10; AP6255/43455 set dropped to shrink image) ---
@@ -133,8 +158,13 @@ cp -a --no-preserve=ownership firmware/regulatory.db \
     firmware/regulatory.db.p7s "$STAGE/lib/firmware/"
 
 # --- overlay: /init, helpers, /etc ---
-cp -a --no-preserve=ownership overlay/. "$STAGE/"
-chmod +x "$STAGE/init" "$STAGE"/usr/local/bin/*
+if [ "$SLIM_UBI" = "1" ]; then
+    cp -a --no-preserve=ownership overlay/init "$STAGE/init"
+    chmod +x "$STAGE/init"
+else
+    cp -a --no-preserve=ownership overlay/. "$STAGE/"
+    chmod +x "$STAGE/init" "$STAGE"/usr/local/bin/*
+fi
 cat > "$STAGE/etc/passwd" <<'EOF'
 root:x:0:0:root:/root:/bin/sh
 EOF
@@ -144,6 +174,7 @@ EOF
 printf 'hosts: files dns\n' > "$STAGE/etc/nsswitch.conf"
 printf '127.0.0.1 localhost\n' > "$STAGE/etc/hosts"
 : > "$STAGE/etc/resolv.conf"
+if [ "$SLIM_UBI" != "1" ]; then
 cat > "$STAGE/etc/asound.conf" <<'EOF'
 # M1: PCM indices on mainline are NOT the vendor hw:0,2/hw:0,3.
 # Check /proc/asound/pcm, then use aplay/arecord -D hw:<card>,<dev>,
@@ -197,6 +228,7 @@ if [ -x "$DB/dropbear" ]; then
 else
     echo "ssh: WARNING dropbear binary missing - no SSH service"
 fi
+fi
 
 # --- optional kernel modules ---
 if [ -n "${MODULES_DIR:-}" ]; then
@@ -205,15 +237,19 @@ if [ -n "${MODULES_DIR:-}" ]; then
     cp -a --no-preserve=ownership "$MODULES_DIR"/. "$STAGE/lib/modules/"
 fi
 
-# --- pack: newc cpio, root-owned, xz -9 (kernel RD_XZ;
-# gzip image exceeded the 10MiB boot partition) ---
-# Uses host cpio if present, else an embedded python3 newc writer
-# (this VM has no cpio package).
+# --- pack: newc cpio, root-owned ---
+# SLIM_UBI=1 uses gzip -6 (~9x faster kernel unpack than xz -9 while
+# staying well under the 10MiB boot partition); full dev mode uses xz -9.
+if [ "$SLIM_UBI" = "1" ]; then
+    COMPRESS_CMD="gzip -6"
+else
+    COMPRESS_CMD="xz -9 --check=crc32"
+fi
 if command -v cpio >/dev/null 2>&1; then
     ( cd "$STAGE" && find . -print0 | cpio --null -o -H newc --owner 0:0 --quiet ) \
-        | xz -9 --check=crc32 > "$OUT"
+        | $COMPRESS_CMD > "$OUT"
 else
-    python3 - "$STAGE" <<'PYEOF' | xz -9 --check=crc32 > "$OUT"
+    python3 - "$STAGE" <<'PYEOF' | $COMPRESS_CMD > "$OUT"
 import os, stat, sys
 root = sys.argv[1]
 out = sys.stdout.buffer
