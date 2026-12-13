@@ -99,7 +99,7 @@ extern "C" {
 /* Manifest defaults for xiaoya_xiaoya (starting values; final
  * cutoff is set by on-device calibration, see
  * MWW-INTEGRATION.md). */
-#define MWW_DEFAULT_CUTOFF 0.85f
+#define MWW_DEFAULT_CUTOFF 0.92f
 #define MWW_DEFAULT_WINDOW 5
 
 typedef struct MwwModel MwwModel;

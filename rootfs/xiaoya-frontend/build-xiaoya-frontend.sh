@@ -47,7 +47,7 @@ done
 cp -L "$SYSROOT/usr/lib/libstdc++.so.6" "$BUNDLE/libstdc++.so.6"
 
 cp "$EVAL/tflite-kit/lib/libtensorflowlite_c.so" "$BUNDLE/"
-cp "$KERNEL/mww-train/trained_models/xiaoya_beam3/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite" "$BUNDLE/model/xiaoya_xiaoya.tflite"
+cp "$KERNEL/mww-train/trained_models/xiaoya_beam6/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite" "$BUNDLE/model/xiaoya_xiaoya.tflite"
 
 # --- sherpa-onnx retained for future offline-command ASR ---
 # Not linked or loaded by xiaoya-frontend; kept complete in rootfs.

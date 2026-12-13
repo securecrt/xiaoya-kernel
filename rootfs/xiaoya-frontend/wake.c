@@ -339,6 +339,7 @@ int wake_init(wake_t *w, const char *model_path, double cutoff,
     if (nlanes < 1) nlanes = 1;
     if (nlanes > WAKE_MAX_LANES) nlanes = WAKE_MAX_LANES;
     w->nlanes = nlanes;
+    w->cutoff = (float)cutoff;
     w->pending_lane = -1;
     w->trigger_lane = -1;
     pthread_mutex_init(&w->sherpa_mu, NULL);
@@ -472,7 +473,7 @@ static void mww_frame_cb(void *ctx, const float feat[MWW_FE_CHANNELS])
             ready[k] = w->lanes[k].mww &&
                        w->lanes[k].det.count >= w->lanes[k].det.window;
         }
-        if (!wake_arbiter(avgs, ready, w->nlanes,
+        if (!wake_arbiter(avgs, ready, w->nlanes, w->cutoff,
                           &trig_lane, &trig_joint))
             trig_lane = -1;
     } else if (det == 1) {

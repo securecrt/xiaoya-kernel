@@ -87,34 +87,38 @@ static inline int wake_trigger_accept(int pending,
  * moderately (same voice, adjacent fixed beams overlap);
  * a noise/TV spike usually hits one direction alone.
  * Trigger when the best lane's sliding-window average is
- * >= WAKE_ARB_STRONG on its own, or >= WAKE_ARB_JOINT_MAIN
- * with a cyclic neighbour >= WAKE_ARB_JOINT_ADJ. This
- * replaces the per-lane cutoff in eight mode only; single
- * mode keeps the configured detector cutoff. avgs are the
+ * strong on its own, or joint-main with a cyclic neighbour
+ * at joint-adj. Thresholds derive from the configured
+ * cutoff by fixed offsets (strong=cutoff-0.05,
+ * joint-main=cutoff-0.20, joint-adj=cutoff-0.50) so raising
+ * the cutoff tightens eight mode too; at the historical
+ * 0.85 they are 0.80/0.65/0.35. This replaces the per-lane
+ * cutoff in eight mode only; single mode keeps the
+ * configured detector cutoff. avgs are the
  * per-lane window averages, ready[k] marks a full window
  * (partial means right after reset must not arbitrate).
  * Returns 1 and sets *lane_out / *joint_out on trigger.
  * Pure policy, golden-tested. */
-#define WAKE_ARB_STRONG     0.80f
-#define WAKE_ARB_JOINT_MAIN 0.65f
-#define WAKE_ARB_JOINT_ADJ  0.35f
 static inline int wake_arbiter(const float *avgs, const int *ready,
-                               int nlanes, int *lane_out,
-                               int *joint_out)
+                               int nlanes, float cutoff,
+                               int *lane_out, int *joint_out)
 {
+    float strong = cutoff - 0.05f;
+    float joint_main = cutoff - 0.20f;
+    float joint_adj = cutoff - 0.50f;
     int best = -1;
     for (int k = 0; k < nlanes; k++)
         if (ready[k] && (best < 0 || avgs[k] > avgs[best]))
             best = k;
     if (best < 0) return 0;
-    if (avgs[best] >= WAKE_ARB_STRONG) {
+    if (avgs[best] >= strong) {
         *lane_out = best; *joint_out = 0; return 1;
     }
-    if (nlanes > 1 && avgs[best] >= WAKE_ARB_JOINT_MAIN) {
+    if (nlanes > 1 && avgs[best] >= joint_main) {
         int l = (best + nlanes - 1) % nlanes;
         int r = (best + 1) % nlanes;
-        if ((ready[l] && avgs[l] >= WAKE_ARB_JOINT_ADJ) ||
-            (ready[r] && avgs[r] >= WAKE_ARB_JOINT_ADJ)) {
+        if ((ready[l] && avgs[l] >= joint_adj) ||
+            (ready[r] && avgs[r] >= joint_adj)) {
             *lane_out = best; *joint_out = 1; return 1;
         }
     }
@@ -180,6 +184,7 @@ typedef struct {
     wake_lane_t lanes[WAKE_MAX_LANES];
     int nlanes;        /* lanes requested at init */
     int lanes_ready;   /* lanes whose model loaded */
+    float cutoff;      /* detector + arbiter base cutoff */
     int pending;
     int pending_lane;  /* lane that raised pending (-1 none) */
     int trigger_lane;  /* most recent triggering lane (-1) */

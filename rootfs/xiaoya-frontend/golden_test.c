@@ -815,7 +815,7 @@ static void test_config(void)
           cfg.aec_echo_suppress_active == -15 &&
           cfg.aec_noise_suppress == -5 && cfg.use_ns == 1 &&
           cfg.use_notch == 1 && cfg.use_aec == 1 &&
-          fabs(cfg.mww_cutoff - 0.85) < 1e-6 && cfg.mww_window == 5 &&
+          fabs(cfg.mww_cutoff - 0.92) < 1e-6 && cfg.mww_window == 5 &&
           fabs(cfg.mww_gain_db - 0.0) < 1e-9,
           "config defaults");
     char *argv[] = {"xiaoya-frontend", "--beam-mode", "eight",
@@ -875,16 +875,22 @@ static void test_perf_policy(void)
         int rdy[8] = {1,1,1,1,1,1,1,1};
         int rdy5[8] = {1,1,0,1,1,1,1,1};
         int lane = -9, joint = -9;
-        CHECK(wake_arbiter(a1, rdy, 8, &lane, &joint) &&
+        CHECK(wake_arbiter(a1, rdy, 8, 0.85f, &lane, &joint) &&
               lane == 2 && joint == 0, "arbiter strong");
-        CHECK(wake_arbiter(a2, rdy, 8, &lane, &joint) &&
+        CHECK(wake_arbiter(a2, rdy, 8, 0.85f, &lane, &joint) &&
               lane == 2 && joint == 1, "arbiter joint");
-        CHECK(!wake_arbiter(a3, rdy, 8, &lane, &joint),
+        CHECK(!wake_arbiter(a3, rdy, 8, 0.85f, &lane, &joint),
               "arbiter lone mid rejected");
-        CHECK(wake_arbiter(a4, rdy, 8, &lane, &joint) &&
+        CHECK(wake_arbiter(a4, rdy, 8, 0.85f, &lane, &joint) &&
               lane == 0 && joint == 1, "arbiter cyclic neighbour");
-        CHECK(!wake_arbiter(a5, rdy5, 8, &lane, &joint),
+        CHECK(!wake_arbiter(a5, rdy5, 8, 0.85f, &lane, &joint),
               "arbiter partial window excluded");
+        /* cutoff 0.92 tightens arbiter to 0.87/0.72/0.42:
+         * the 0.85-era strong/joint cases no longer fire */
+        CHECK(!wake_arbiter(a1, rdy, 8, 0.92f, &lane, &joint),
+              "arbiter strong tightened by cutoff");
+        CHECK(!wake_arbiter(a2, rdy, 8, 0.92f, &lane, &joint),
+              "arbiter joint tightened by cutoff");
     }
     /* result freshness horizon */
     CHECK(wake_sherpa_fresh(0) && wake_sherpa_fresh(2.5) &&
