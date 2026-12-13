@@ -21,8 +21,7 @@
  *    by a stale normalisation from a previous near wake.
  *
  * 2. BfOut / IPC / VAD (post-wake): at the wake-success
- *    instant the peak of the wake-history segment (the 2 s
- *    cleaned-mono ring) sets
+ *    instant the peak of the wake segment sets
  *        gain = clamp(13107.2 / peak_s16, 1/300, 300)
  *    i.e. the wake phrase peak lands at 0.4 FS (-7.96 dBFS),
  *    exactly the stock formula (8.3). The gain is then
@@ -59,6 +58,21 @@
 #define GAIN_INIT_DB     0.0        /* pre-first-wake frozen
                                      * gain = 1.0 (stock
                                      * bf.out.scale, 11.6) */
+/* Wake-segment length measured for the peak, ending at the
+ * mww trigger instant. Stock measures [first-word anchor
+ * - <=500 ms, last-word anchor] (CTC anchors, model delay
+ * 0 on this unit). mww gives no anchors; measured on the
+ * owner's voice the phrase is ~0.70 s and the trigger
+ * lands ~240 ms after the phrase end (trigger - phrase
+ * start median 940 ms), so the trailing 1.2 s at trigger
+ * is [start -260 ms, end +240 ms]: the same segment
+ * shape as stock, with a shorter pre-phrase exposure
+ * than the old 2 s ring peak (~1.04 s of pre-phrase
+ * history, where a door slam or TV peak stole the peak
+ * and dropped the session gain by that margin). The
+ * snapshot is taken at trigger, so post-phrase sound
+ * (and sherpa-confirm decode latency) cannot enter. */
+#define GAIN_SEGMENT_MS  1200
 
 typedef struct {
     double gain_lin;    /* frozen BfOut gain (linear) */
@@ -75,6 +89,11 @@ void gain_init(gain_t *g, double init_db);
  * floor, by the same delta). A non-positive peak keeps the
  * old gain and returns 0. */
 double gain_wake_update(gain_t *g, double peak_fs);
+/* The gain (dB) gain_wake_update would set from this
+ * peak, without applying it: dual-computation logging
+ * compares segment vs ring peaks at every wake. Returns
+ * NAN for a non-positive peak. */
+double gain_would_db(double peak_fs);
 /* Manual-session one-shot normalisation: same formula as
  * gain_wake_update, applied only before the first wake
  * (updates==0) and only when the history peak (FS) sits

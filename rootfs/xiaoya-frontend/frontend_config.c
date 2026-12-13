@@ -75,6 +75,7 @@ void frontend_config_defaults(frontend_config_t *cfg)
     cfg->use_ns = 1;
     cfg->use_notch = 1;
     cfg->nice = -5;
+    cfg->gain_segment_peak = 1;
     cfg->wake_record = 1;
     cfg->wake_record_dir = "/usr/local/share/wake-data";
 }
@@ -102,6 +103,9 @@ void frontend_config_from_env(frontend_config_t *cfg)
     if ((env = getenv("WAKE_SHERPA_CONFIRM")) != NULL &&
         !strcmp(env, "1"))
         cfg->sherpa_confirm_preset = 1;
+    if ((env = getenv("WAKE_GAIN_SEGMENT")) != NULL &&
+        !strcmp(env, "0"))
+        cfg->gain_segment_peak = 0;
     if ((env = getenv("WAKE_RECORD")) != NULL && !strcmp(env, "0"))
         cfg->wake_record = 0;
     if ((env = getenv("WAKE_RECORD_DIR")) != NULL && env[0])

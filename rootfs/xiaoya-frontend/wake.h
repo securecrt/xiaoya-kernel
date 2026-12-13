@@ -268,9 +268,12 @@ void wake_feed_beams(wake_t *w,
 /* Clear aggregate + per-lane window-max probabilities
  * (STATS window boundary). */
 void wake_win_max_reset(wake_t *w);
-/* Peak (FS=1) of the wake-history ring: the segment the
- * one-shot normalisation measures at wake success. */
+/* Peak (FS=1) of the wake-history ring. */
 double wake_ring_peak(const wake_t *w);
+/* Peak (FS=1) of the most recent `samples` of the ring
+ * (clamped to what is filled): the wake segment ending
+ * at the trigger instant (gain.h GAIN_SEGMENT_MS). */
+double wake_ring_peak_window(const wake_t *w, long samples);
 void wake_ring_push(wake_t *w, const float *mono);
 /* Push one frame of all 8 beam outputs into the per-lane
  * confirm rings (eight mode; no-op in single-lane mode,

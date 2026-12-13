@@ -11,12 +11,24 @@ void gain_init(gain_t *g, double init_db)
     g->updates = 0;
 }
 
-double gain_wake_update(gain_t *g, double peak_fs)
+static double gain_clamped_lin(double peak_fs)
 {
-    if (!(peak_fs > 0.0)) return 0.0;   /* also rejects NaN */
     double want = GAIN_TARGET_FS / peak_fs;
     if (want < GAIN_MIN_LIN) want = GAIN_MIN_LIN;
     if (want > GAIN_MAX_LIN) want = GAIN_MAX_LIN;
+    return want;
+}
+
+double gain_would_db(double peak_fs)
+{
+    if (!(peak_fs > 0.0)) return NAN;
+    return 20.0 * log10(gain_clamped_lin(peak_fs));
+}
+
+double gain_wake_update(gain_t *g, double peak_fs)
+{
+    if (!(peak_fs > 0.0)) return 0.0;   /* also rejects NaN */
+    double want = gain_clamped_lin(peak_fs);
     double old_db = g->gain_db;
     g->gain_lin = want;
     g->gain_db = 20.0 * log10(want);

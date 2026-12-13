@@ -39,6 +39,11 @@ typedef struct {
     int use_ns, use_notch;
     int nice;
     int sherpa_confirm_preset;
+    int gain_segment_peak;   /* 1: wake gain from trigger
+                              * segment snapshot (gain.h);
+                              * 0: legacy 2 s ring peak at
+                              * fire time (dual-run compare,
+                              * WAKE_GAIN_SEGMENT=0) */
     int wake_record;         /* auto-record wake clips (web switch, default on) */
     const char *wake_record_dir;
 } frontend_config_t;

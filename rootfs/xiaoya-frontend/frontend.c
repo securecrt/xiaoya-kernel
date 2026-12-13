@@ -189,19 +189,85 @@ static gain_t gain;
 static wake_t wake;
 static ipc_t ipc;
 
-/* Wake-success instant: one-shot 0.4 FS normalisation from
- * the wake-history ring peak (gain.h), frozen until the
- * next wake. The VAD floor lives on the BfOut scale, so it
- * shifts by the same delta; the new gain applies to IPC
- * audio from the next frame (this frame already went out
- * at the old gain, and wake preroll is discarded ai-side). */
-static void apply_wake_gain(const char *source)
+/* Gain measurement snapshot, taken at the decision
+ * instant that owns the wake phrase: the mww trigger for
+ * direct/confirm wakes, the submit instant for sherpa
+ * segment wakes (the ring that job judges). seg_peak is
+ * the trailing GAIN_SEGMENT_MS segment peak (gain.h,
+ * stock-shaped); ring_peak is the full 2 s ring peak at
+ * the same instant, kept for dual-computation logging.
+ * Measuring at trigger/submit, not at fire, keeps
+ * post-phrase sound and confirm decode latency out. */
+typedef struct {
+    int valid;
+    double seg_peak, ring_peak;
+} gain_snap_t;
+
+static gain_snap_t gain_snapshot(void)
 {
-    double peak = wake_ring_peak(&wake);
+    gain_snap_t s;
+    s.valid = 1;
+    s.seg_peak = wake_ring_peak_window(
+        &wake, (long)GAIN_SEGMENT_MS * RATE / 1000);
+    s.ring_peak = wake_ring_peak(&wake);
+    return s;
+}
+
+/* Snapshot belonging to the sherpa job in flight (single
+ * job slot; epoch ties result to its snapshot). */
+static gain_snap_t sherpa_snap;
+static long sherpa_snap_epoch;
+
+static double peak_db_of(double peak)
+{
+    return peak > 0 ? 20.0 * log10(peak) : -120.0;
+}
+
+/* Wake-success instant: one-shot 0.4 FS normalisation
+ * (gain.h), frozen until the next wake. The VAD floor
+ * lives on the BfOut scale, so it shifts by the same
+ * delta; the new gain applies to IPC audio from the next
+ * frame (this frame already went out at the old gain,
+ * and wake preroll is discarded ai-side).
+ *
+ * Applied peak: the trigger segment snapshot for mww
+ * wakes; for sherpa segment wakes the submit-time ring
+ * peak (no trigger anchors the phrase inside the judged
+ * ring, but the measurement still freezes at submit).
+ * WAKE_GAIN_SEGMENT=0 restores the legacy fire-time 2 s
+ * ring peak for dual-run comparison / rollback; both
+ * peaks and both would-be gains are always logged. */
+static void apply_wake_gain(const frontend_config_t *cfg,
+                            const char *source,
+                            const gain_snap_t *snap,
+                            int use_segment)
+{
+    double ring_now = wake_ring_peak(&wake);
+    double peak;
+    const char *peak_src;
+    if (!cfg->gain_segment_peak) {
+        peak = ring_now;
+        peak_src = "ring-fire";
+    } else if (use_segment && snap && snap->valid) {
+        peak = snap->seg_peak;
+        peak_src = "segment";
+    } else if (snap && snap->valid) {
+        peak = snap->ring_peak;
+        peak_src = "ring-snapshot";
+    } else {
+        peak = ring_now;
+        peak_src = "ring-fire";
+    }
     double delta = gain_wake_update(&gain, peak);
     vad_shift_floor(&vad, delta);
-    fe_log("GAIN_WAKE source=%s hist_peak=%.1fdBFS gain=%.1fdB delta=%+.1fdB updates=%ld",
-           source, peak > 0 ? 20.0 * log10(peak) : -120.0,
+    fe_log("GAIN_WAKE source=%s hist_peak=%.1fdBFS peak_src=%s seg_peak=%.1fdBFS seg_gain=%.1fdB ring_peak=%.1fdBFS ring_gain=%.1fdB gain=%.1fdB delta=%+.1fdB updates=%ld",
+           source, peak_db_of(peak), peak_src,
+           peak_db_of(snap && snap->valid ? snap->seg_peak : 0),
+           gain_would_db(snap && snap->valid ? snap->seg_peak : 0),
+           peak_db_of(snap && snap->valid ? snap->ring_peak
+                                          : ring_now),
+           gain_would_db(snap && snap->valid ? snap->ring_peak
+                                             : ring_now),
            gain.gain_db, delta, gain.updates);
 }
 
@@ -412,6 +478,7 @@ static void wake_record_tick(void)
  * normalisation, IPC WAKE, LED flash, cooldown, model reset. */
 static void fire_wake(const frontend_config_t *cfg, double now,
                       const char *source,
+                      const gain_snap_t *snap, int use_segment,
                       double *flash_start, double *flash_until)
 {
     wake.wakes++;
@@ -420,7 +487,7 @@ static void fire_wake(const frontend_config_t *cfg, double now,
         active_beam = wake.trigger_lane;
     *flash_start = now; *flash_until = now + 0.9;
     wake.cooldown_until = now + 2.5;
-    apply_wake_gain(source);
+    apply_wake_gain(cfg, source, snap, use_segment);
     ipc_send_wake(&ipc, "小雅小雅", gain.gain_db);
     if (cfg->use_beep && !cfg->use_stdin && !ipc_connected(&ipc))
         beep_async();
@@ -885,6 +952,7 @@ int frontend_run(const frontend_config_t *cfg)
                        vad.phase, wake.cooldown_until - now,
                        ipc_mode_name(ipc.mode));
             } else if (wake.sherpa_confirm) {
+                gain_snap_t snap = gain_snapshot();
                 /* Confirm switch ON: no wake until sherpa
                  * confirms - but the decode runs on the worker
                  * thread; capture keeps flowing and the result
@@ -896,6 +964,10 @@ int frontend_run(const frontend_config_t *cfg)
                  * stream this topology exists to bypass. */
                 confirm_epoch = wake_sherpa_submit(
                     &wake, WAKE_SHERPA_CONFIRM, 0, trig_lane, now);
+                if (confirm_epoch > 0) {
+                    sherpa_snap = snap;
+                    sherpa_snap_epoch = confirm_epoch;
+                }
                 if (confirm_epoch == 0) {
                     wake.rejects++;
                     fe_log("MWW_REJECT lane=%d sherpa not ready (rejects=%ld)",
@@ -906,7 +978,8 @@ int frontend_run(const frontend_config_t *cfg)
                            wake.last_prob, wake.last_avg);
                 }
             } else {
-                fire_wake(cfg, now, "mww-direct",
+                gain_snap_t snap = gain_snapshot();
+                fire_wake(cfg, now, "mww-direct", &snap, 1,
                           &flash_start, &flash_until);
             }
         }
@@ -955,11 +1028,16 @@ int frontend_run(const frontend_config_t *cfg)
                     fe_log("SHERPA_FIRED kind=%d epoch=%ld lane=%d queue_ms=%.0f decode_ms=%.0f",
                            res.kind, res.epoch, res.lane, res.queue_ms,
                            res.decode_ms);
+                    gain_snap_t snap = sherpa_snap;
+                    if (res.epoch != sherpa_snap_epoch)
+                        snap.valid = 0;
                     fire_wake(cfg, now,
                               res.kind == WAKE_SHERPA_CONFIRM
                                   ? "mww+sherpa-confirm"
                                   : (res.seg_end ? "sherpa-segment-end"
                                                  : "sherpa-segment"),
+                              &snap,
+                              res.kind == WAKE_SHERPA_CONFIRM,
                               &flash_start, &flash_until);
                 } else if (res.kind == WAKE_SHERPA_CONFIRM) {
                     confirm_epoch = 0;
@@ -1008,8 +1086,14 @@ int frontend_run(const frontend_config_t *cfg)
                 sherpa_seg_next_check =
                     now + 0.5;
             } else {
-                wake_sherpa_submit(&wake, WAKE_SHERPA_SEGMENT,
-                                   seg_end_check, -1, now);
+                gain_snap_t snap = gain_snapshot();
+                long epoch = wake_sherpa_submit(
+                    &wake, WAKE_SHERPA_SEGMENT,
+                    seg_end_check, -1, now);
+                if (epoch > 0) {
+                    sherpa_snap = snap;
+                    sherpa_snap_epoch = epoch;
+                }
                 sherpa_seg_next_check = seg_end_check ? 0 :
                     now + wake_sherpa_segment_interval(
                               wake.sherpa_decode_ms_last);

@@ -534,12 +534,21 @@ void wake_feed_beams(wake_t *w,
         wake_feed_lane(w, k, out8[k], gain_lin);
 }
 
-double wake_ring_peak(const wake_t *w)
+double wake_ring_peak_window(const wake_t *w, long samples)
 {
+    long n = samples < w->ring_filled ? samples
+                                      : w->ring_filled;
     double peak = 0;
-    for (long i = 0; i < w->ring_filled; i++) {
-        double a = fabs((double)w->ring[i]);
+    for (long i = 0; i < n; i++) {
+        long idx = (w->ring_pos - n + i) % RING_SAMPLES;
+        if (idx < 0) idx += RING_SAMPLES;
+        double a = fabs((double)w->ring[idx]);
         if (a > peak) peak = a;
     }
     return peak;
+}
+
+double wake_ring_peak(const wake_t *w)
+{
+    return wake_ring_peak_window(w, RING_SAMPLES);
 }
