@@ -1,0 +1,35 @@
+== POSITIVE recall ==
+all positive                       n= 1300 | beam3: med=1.000 @.85=0.898 @.78=0.917 avg5@.78=0.897 | beam6: med=1.000 @.85=0.978 @.78=0.982 avg5@.78=0.975
+speed fast 0.55-0.75               n=  426 | beam3: med=1.000 @.85=0.808 @.78=0.843 avg5@.78=0.800 | beam6: med=1.000 @.85=0.979 @.78=0.981 avg5@.78=0.974
+speed mid 0.75-0.95                n=  443 | beam3: med=1.000 @.85=0.926 @.78=0.939 avg5@.78=0.928 | beam6: med=1.000 @.85=0.975 @.78=0.982 avg5@.78=0.973
+speed slow 0.95-1.15               n=  431 | beam3: med=1.000 @.85=0.961 @.78=0.968 avg5@.78=0.961 | beam6: med=1.000 @.85=0.979 @.78=0.984 avg5@.78=0.977
+dist 0.5-1.5m                      n=  582 | beam3: med=1.000 @.85=0.892 @.78=0.916 avg5@.78=0.892 | beam6: med=1.000 @.85=0.973 @.78=0.979 avg5@.78=0.969
+dist 1.5-3m                        n=  368 | beam3: med=1.000 @.85=0.880 @.78=0.891 avg5@.78=0.872 | beam6: med=1.000 @.85=0.978 @.78=0.981 avg5@.78=0.973
+dist 3-5m                          n=  350 | beam3: med=1.000 @.85=0.929 @.78=0.946 avg5@.78=0.931 | beam6: med=1.000 @.85=0.986 @.78=0.989 avg5@.78=0.986
+occluded                           n=  143 | beam3: med=1.000 @.85=0.853 @.78=0.881 avg5@.78=0.867 | beam6: med=1.000 @.85=0.979 @.78=0.979 avg5@.78=0.979
+not occluded                       n= 1157 | beam3: med=1.000 @.85=0.904 @.78=0.921 avg5@.78=0.901 | beam6: med=1.000 @.85=0.978 @.78=0.983 avg5@.78=0.974
+music bg                           n=  357 | beam3: med=1.000 @.85=0.804 @.78=0.832 avg5@.78=0.804 | beam6: med=1.000 @.85=0.938 @.78=0.950 avg5@.78=0.924
+music bg SNR<10dB                  n=  161 | beam3: med=0.988 @.85=0.671 @.78=0.720 avg5@.78=0.665 | beam6: med=1.000 @.85=0.876 @.78=0.894 avg5@.78=0.845
+user-voice derived                 n=   20 | beam3: med=1.000 @.85=0.900 @.78=0.900 avg5@.78=0.900 | beam6: med=1.000 @.85=0.950 @.78=0.950 avg5@.78=0.950
+== NEGATIVE FPR (fraction >= cutoff) ==
+all negative                       n= 1067 | beam3: med=0.110 @.85=0.082 @.78=0.103 avg5@.78=0.082 | beam6: med=0.063 @.85=0.116 @.78=0.135 avg5@.78=0.108
+negative music                     n=  293 | beam3: med=0.110 @.85=0.058 @.78=0.068 avg5@.78=0.055 | beam6: med=0.063 @.85=0.092 @.78=0.113 avg5@.78=0.082
+negative background-only           n=  200 | beam3: med=0.090 @.85=0.000 @.78=0.010 avg5@.78=0.000 | beam6: med=0.051 @.85=0.010 @.78=0.015 avg5@.78=0.005
+negative speech                    n=  867 | beam3: med=0.110 @.85=0.101 @.78=0.125 avg5@.78=0.101 | beam6: med=0.063 @.85=0.141 @.78=0.163 avg5@.78=0.131
+== user raw segs (mono, padded 1s lead) ==
+data/raw_user/user_seg0.wav {'beam3': (1.0, 1.0), 'beam6': (1.0, 1.0)}
+data/raw_user/user_seg1.wav {'beam3': (1.0, 1.0), 'beam6': (1.0, 1.0)}
+data/raw_user/user_seg2.wav {'beam3': (1.0, 1.0), 'beam6': (1.0, 1.0)}
+data/raw_user/user_seg3.wav {'beam3': (1.0, 1.0), 'beam6': (1.0, 1.0)}
+neg xiaodu                         n=   16 | beam3: med=0.110 @.85=0.000 @.78=0.000 avg5@.78=0.000 | beam6: med=0.063 @.85=0.000 @.78=0.000 avg5@.78=0.000
+neg near-homophone                 n=  336 | beam3: med=0.110 @.85=0.173 @.78=0.205 avg5@.78=0.176 | beam6: med=0.078 @.85=0.202 @.78=0.226 avg5@.78=0.193
+neg other-speech                   n=  224 | beam3: med=0.110 @.85=0.013 @.78=0.022 avg5@.78=0.013 | beam6: med=0.063 @.85=0.040 @.78=0.045 avg5@.78=0.040
+neg aishell-speech                 n=  129 | beam3: med=0.110 @.85=0.070 @.78=0.085 avg5@.78=0.070 | beam6: med=0.063 @.85=0.093 @.78=0.109 avg5@.78=0.078
+neg edge-mixed                     n=  162 | beam3: med=0.110 @.85=0.111 @.78=0.142 avg5@.78=0.105 | beam6: med=0.208 @.85=0.204 @.78=0.253 avg5@.78=0.185
+neg bg-only                        n=  200 | beam3: med=0.090 @.85=0.000 @.78=0.010 avg5@.78=0.000 | beam6: med=0.051 @.85=0.010 @.78=0.015 avg5@.78=0.005
+== xiaodu hard negatives (edge neg, phrase order unknown: use beam6 test neg speech top scores) ==
+beam_kokoro_kokoro_0069_0.wav ['negative', 'kokoro_0069.wav'] 1.0 1.0
+beam_kokoro_kokoro_0249_0.wav ['negative', 'kokoro_0249.wav'] 1.0 1.0
+beam_neg_raw_chaowen_07_14_1.wav ['piper_chaowen', 'neg_raw_chaowen_07_14.wav'] 1.0 1.0
+beam_neg_raw_xiao_ya_07_14_1.wav ['piper_xiao_ya', 'neg_raw_xiao_ya_07_14.wav'] 1.0 1.0
+beam_kokoro_kokoro_0009_1.wav ['negative', 'kokoro_0009.wav'] 1.0 1.0

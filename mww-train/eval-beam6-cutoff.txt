@@ -1,0 +1,5 @@
+cutoff 0.78 | beam3 recall=0.917 fast=0.843 negFPR=0.103 | beam6 recall=0.982 fast=0.981 negFPR=0.135
+cutoff 0.85 | beam3 recall=0.898 fast=0.808 negFPR=0.082 | beam6 recall=0.978 fast=0.979 negFPR=0.116
+cutoff 0.90 | beam3 recall=0.884 fast=0.772 negFPR=0.076 | beam6 recall=0.975 fast=0.977 negFPR=0.093
+cutoff 0.94 | beam3 recall=0.880 fast=0.763 negFPR=0.065 | beam6 recall=0.968 fast=0.969 negFPR=0.083
+cutoff 0.97 | beam3 recall=0.858 fast=0.716 negFPR=0.051 | beam6 recall=0.962 fast=0.960 negFPR=0.069
