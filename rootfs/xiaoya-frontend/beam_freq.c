@@ -36,6 +36,15 @@
                                    * -5 dB diffuse SNR ~1.16 */
 #define MASK_FLOOR 0.01f
 
+/* Phasor state for one direction sweeping bins (precomputed per dir
+ * in build_tables so beam_hop performs zero trig calls). */
+typedef struct {
+    float cs, sn, cc, sc;         /* current cos/sin ps, pc */
+    float ds_re, ds_im;           /* step phasor, ps */
+    float dc_re, dc_im;           /* step phasor, pc */
+    int n;
+} phasor_t;
+
 static float win[BEAM_FFT], win2[BEAM_FFT];
 static double win2_sum;
 static float rinv[BEAM_BINS][BEAM_CH][BEAM_CH];
@@ -46,7 +55,26 @@ static float norm_templ[BEAM_DIRS][BEAM_BINS];
 static float gj_mat[BEAM_BINS][BEAM_CH][BEAM_CH];
 static float fft_tw_re[BEAM_FFT / 2], fft_tw_im[BEAM_FFT / 2];
 static int fft_rev[BEAM_FFT];
+static phasor_t phasor_score_tbl[BEAM_DIRS];
+static phasor_t phasor_out_tbl[BEAM_DIRS];
 static int tables_ready;
+
+static void phasor_init_tbl(phasor_t *p, int dir, int bin0,
+                            int bin_step)
+{
+    double th = dir * (2.0 * M_PI / BEAM_DIRS);
+    double dphi = 2.0 * M_PI * (BEAM_RATE / BEAM_FFT)
+                  * BEAM_RADIUS_M / BEAM_SOUND_MPS;
+    double ps = bin0 * dphi * cos(th);
+    double pc = bin0 * dphi * sin(th);
+    p->cs = (float)cos(ps); p->sn = (float)sin(ps);
+    p->cc = (float)cos(pc); p->sc = (float)sin(pc);
+    double ss = bin_step * dphi * cos(th);
+    double sc2 = bin_step * dphi * sin(th);
+    p->ds_re = (float)cos(ss); p->ds_im = (float)sin(ss);
+    p->dc_re = (float)cos(sc2); p->dc_im = (float)sin(sc2);
+    p->n = 0;
+}
 
 /* Bessel I0 / J0 by series (arguments here are <= ~6). */
 static double bessel_i0(double x)
@@ -195,6 +223,10 @@ static void build_tables(void)
                                   + 0.1 * norm_templ[d][k]);
         }
     }
+    for (int d = 0; d < BEAM_DIRS; d++) {
+        phasor_init_tbl(&phasor_score_tbl[d], d, SCORE_BIN_LO, SCORE_BIN_STEP);
+        phasor_init_tbl(&phasor_out_tbl[d], d, 0, 1);
+    }
     tables_ready = 1;
 }
 
@@ -305,31 +337,6 @@ static inline void steer_dot(const float *vre, const float *vim,
     *oim = aim * cs + bre * sn + cim * cc + dre * sc;
 }
 
-/* Phasor state for one direction sweeping bins. */
-typedef struct {
-    float cs, sn, cc, sc;         /* current cos/sin ps, pc */
-    float ds_re, ds_im;           /* step phasor, ps */
-    float dc_re, dc_im;           /* step phasor, pc */
-    int n;
-} phasor_t;
-
-static void phasor_init(phasor_t *p, int dir, int bin0,
-                        int bin_step)
-{
-    double th = dir * (2.0 * M_PI / BEAM_DIRS);
-    double dphi = 2.0 * M_PI * (BEAM_RATE / BEAM_FFT)
-                  * BEAM_RADIUS_M / BEAM_SOUND_MPS;
-    double ps = bin0 * dphi * cos(th);
-    double pc = bin0 * dphi * sin(th);
-    p->cs = (float)cos(ps); p->sn = (float)sin(ps);
-    p->cc = (float)cos(pc); p->sc = (float)sin(pc);
-    double ss = bin_step * dphi * cos(th);
-    double sc2 = bin_step * dphi * sin(th);
-    p->ds_re = (float)cos(ss); p->ds_im = (float)sin(ss);
-    p->dc_re = (float)cos(sc2); p->dc_im = (float)sin(sc2);
-    p->n = 0;
-}
-
 static inline void phasor_step(phasor_t *p)
 {
     float cs = p->cs * p->ds_re - p->sn * p->ds_im;
@@ -377,46 +384,50 @@ static void beam_hop(beam_t *b)
             b->zim[k][i] = zi;
         }
     }
-    /* 72-direction scoring */
-    for (int d = 0; d < BEAM_DIRS; d++) {
-        phasor_t p;
-        phasor_init(&p, d, SCORE_BIN_LO, SCORE_BIN_STEP);
-        float agg = 0;
-        for (int k = SCORE_BIN_LO; k <= SCORE_BIN_HI;
-             k += SCORE_BIN_STEP) {
-            float ore, oim;
-            steer_dot(b->xre[k], b->xim[k], p.cs, p.sn,
-                      p.cc, p.sc, &ore, &oim);
-            float sp = (ore * ore + oim * oim)
-                       * sden_recip[d][k];
-            agg += sqrtf(sp);
-            phasor_step(&p);
+    /* 72-direction scoring is only used for BEAM_SINGLE steering;
+     * BEAM_EIGHT uses 8 fixed beams + selector energy. */
+    if (b->mode == BEAM_SINGLE) {
+        for (int d = 0; d < BEAM_DIRS; d++) {
+            phasor_t p = phasor_score_tbl[d];
+            float agg = 0;
+            for (int k = SCORE_BIN_LO; k <= SCORE_BIN_HI;
+                 k += SCORE_BIN_STEP) {
+                float ore, oim;
+                steer_dot(b->xre[k], b->xim[k], p.cs, p.sn,
+                          p.cc, p.sc, &ore, &oim);
+                float sp = (ore * ore + oim * oim)
+                           * sden_recip[d][k];
+                agg += sqrtf(sp);
+                phasor_step(&p);
+            }
+            if (!b->score_primed)
+                b->score72[d] = agg;
+            else
+                b->score72[d] += SCORE_EMA * (agg - b->score72[d]);
         }
-        if (!b->score_primed)
-            b->score72[d] = agg;
-        else
-            b->score72[d] += SCORE_EMA * (agg - b->score72[d]);
-    }
-    b->score_primed = 1;
-    int best = 0;
-    for (int d = 1; d < BEAM_DIRS; d++)
-        if (b->score72[d] > b->score72[best]) best = d;
-    b->best_dir = best;
-    float mean_score = 0;
-    for (int d = 0; d < BEAM_DIRS; d++) mean_score += b->score72[d];
-    mean_score /= BEAM_DIRS;
-    b->peak_ratio = mean_score > 0 ?
-        b->score72[best] / mean_score : 1.0f;
-    b->steer_hold++;
-    if (b->mode == BEAM_SINGLE && best != b->steer_dir &&
-        b->steer_hold >= STEER_HOLD_HOPS &&
-        b->peak_ratio > STEER_PEAK_MIN &&
-        b->score72[best] > b->score72[b->steer_dir] * STEER_HYST) {
-        b->steer_dir = best;
-        b->steer_hold = 0;
-        b->switches++;
-        for (int k = 0; k < BEAM_BINS; k++)
-            b->mask[0][k] = 1.0f;
+        b->score_primed = 1;
+        int best = 0;
+        for (int d = 1; d < BEAM_DIRS; d++)
+            if (b->score72[d] > b->score72[best]) best = d;
+        b->best_dir = best;
+        float mean_score = 0;
+        for (int d = 0; d < BEAM_DIRS; d++) mean_score += b->score72[d];
+        mean_score /= BEAM_DIRS;
+        b->peak_ratio = mean_score > 0 ?
+            b->score72[best] / mean_score : 1.0f;
+        b->steer_hold++;
+        if (best != b->steer_dir &&
+            b->steer_hold >= STEER_HOLD_HOPS &&
+            b->peak_ratio > STEER_PEAK_MIN &&
+            b->score72[best] > b->score72[b->steer_dir] * STEER_HYST) {
+            b->steer_dir = best;
+            b->steer_hold = 0;
+            b->switches++;
+            for (int k = 0; k < BEAM_BINS; k++)
+                b->mask[0][k] = 1.0f;
+        }
+    } else {
+        b->peak_ratio = 1.0f;
     }
     float ptot[BEAM_BINS], norm_meas[BEAM_BINS];
     for (int k = 0; k < BEAM_BINS; k++) {
@@ -451,8 +462,7 @@ static void beam_hop(beam_t *b)
                 (o == 1) ? (b->steer_dir + 9) % BEAM_DIRS :
                            (b->steer_dir + BEAM_DIRS - 9)
                            % BEAM_DIRS;
-        phasor_t p;
-        phasor_init(&p, d, 0, 1);
+        phasor_t p = phasor_out_tbl[d];
         for (int k = 0; k < BEAM_BINS; k++) {
             float ore, oim;
             steer_dot(b->xre[k], b->xim[k], p.cs, p.sn,
