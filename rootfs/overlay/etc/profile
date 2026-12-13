@@ -1,0 +1,7 @@
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export PS1='xiaoya# '
+alias ll='ls -l'
+for f in /etc/profile.d/*.sh; do
+    [ -r "$f" ] && . "$f"
+done

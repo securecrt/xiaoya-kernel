@@ -1,9 +1,11 @@
 #!/bin/sh
-# 晓雅 Mini mainline rootfs init (NFS root via switch_root, or
-# standalone). PID 1: must never exit. Every helper is failure-
-# isolated (background subshell / || true); a broken helper must
-# not take down boot, SSH, or the serial shell.
-# HARD RULE inherited from initramfs: never writes NAND.
+# Xiaoya rootfs init (PID 1). Runs on the local UBIFS rootfs in
+# normal mode, or on the development NFS root via switch_root.
+# Must never exit (kernel panic). Every helper is failure-
+# isolated in a background subshell: a broken helper must not
+# take down boot, SSH, or the serial shell.
+# Init itself never writes NAND; partition updates are explicit
+# operator actions (flash_erase/nandwrite/ubiupdatevol).
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 export TERM=vt100
@@ -22,7 +24,7 @@ grep -q ' /dev ' /proc/mounts 2>/dev/null || mount -t devtmpfs devtmpfs /dev 2>/
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /dev/shm 2>/dev/null
-# /tmp and /run as tmpfs: logs/state are volatile, keep NFS clean.
+# /tmp and /run as tmpfs: logs/state are volatile, keep root clean.
 # (If /run was moved from initramfs it is already tmpfs.)
 grep -q ' /tmp ' /proc/mounts 2>/dev/null || mount -t tmpfs tmpfs /tmp 2>/dev/null
 grep -q ' /run ' /proc/mounts 2>/dev/null || mount -t tmpfs tmpfs /run 2>/dev/null
@@ -30,25 +32,92 @@ mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 mkdir -p /run/wpa_supplicant /tmp/dropbear
 
 hostname xiaoya 2>/dev/null
-dmesg -n 7 2>/dev/null
+# Keep console at cmdline loglevel=4 (see initramfs init).
 echo "[rootfs-init] kernel: $(uname -a)"
-echo "[rootfs-init] root: $(grep ' / ' /proc/mounts 2>/dev/null)"
+rootline=$(grep ' / ' /proc/mounts 2>/dev/null)
+echo "[rootfs-init] root: $rootline"
+case "$rootline" in
+    *' ubifs '*) echo "[rootfs-init] rootfs: LOCAL (UBIFS)" ;;
+    *' nfs '*)   echo "[rootfs-init] rootfs: NFS (development)" ;;
+    *)           echo "[rootfs-init] rootfs: UNKNOWN type" ;;
+esac
+
+# --- persistent config on the data volume ----------------------
+# Rootfs is replaceable; user config must survive rootfs/boot
+# updates, so it lives on ubi0:data under /data/xiaoya/ and is
+# bind-mounted over the rootfs paths. First boot seeds it from
+# the rootfs copies. In NFS development mode UBI is not attached
+# and configs simply stay on the NFS root.
+if [ -e /dev/ubi0_1 ]; then
+    mkdir -p /data
+    if mount -t ubifs ubi0:data /data; then
+        echo "[rootfs-init] data volume mounted on /data"
+        mkdir -p /data/xiaoya/etc-xiaoya /data/xiaoya/dropbear
+        if [ ! -f /data/xiaoya/etc-xiaoya/config.json ]; then
+            cp -a /etc/xiaoya/. /data/xiaoya/etc-xiaoya/ 2>/dev/null
+            echo "[rootfs-init] seeded /data/xiaoya/etc-xiaoya from rootfs"
+        fi
+        if [ ! -f /data/xiaoya/wpa_supplicant.conf ] && \
+           [ -f /etc/wpa_supplicant.conf ]; then
+            cp -a /etc/wpa_supplicant.conf /data/xiaoya/
+            echo "[rootfs-init] seeded wpa_supplicant.conf to data"
+        fi
+        if [ ! -f /data/xiaoya/dropbear/hostkey_ed25519 ] && \
+           [ -f /etc/dropbear/hostkey_ed25519 ]; then
+            cp -a /etc/dropbear/. /data/xiaoya/dropbear/ 2>/dev/null
+            echo "[rootfs-init] seeded dropbear hostkey to data"
+        fi
+        mount --bind /data/xiaoya/etc-xiaoya /etc/xiaoya
+        mount --bind /data/xiaoya/dropbear /etc/dropbear
+        if [ -f /data/xiaoya/wpa_supplicant.conf ]; then
+            touch /etc/wpa_supplicant.conf
+            mount --bind /data/xiaoya/wpa_supplicant.conf \
+                /etc/wpa_supplicant.conf
+        fi
+        echo "[rootfs-init] config bind-mounted from /data/xiaoya"
+    else
+        echo "[rootfs-init] WARNING: data volume mount FAILED, config on rootfs"
+    fi
+else
+    echo "[rootfs-init] no UBI data volume (dev mode), config on rootfs"
+fi
 
 # --- modules (no-op if already loaded by initramfs) ---
-for m in leds-is31fl32xx cap11xx brcmfmac hci_uart; do
+# leds-is31fl32xx builtin, cap11xx disabled in DT: no modprobe.
+for m in brcmfmac hci_uart; do
     # roamoff=1: no firmware roaming (see initramfs init note)
     if [ "$m" = brcmfmac ]; then set -- roamoff=1; else set --; fi
-    modprobe "$m" "$@" 2>/dev/null && echo "[rootfs-init] modprobe $m ok" \
-        || echo "[rootfs-init] modprobe $m failed/already (see dmesg)"
+    if modprobe "$m" "$@"; then
+        echo "[rootfs-init] modprobe $m ok"
+    else
+        echo "[rootfs-init] modprobe $m FAILED (see dmesg above)"
+    fi
 done
+
+# Bluetooth is temporarily disabled by default: the combo chip
+# BT core degrades WiFi. Unless config explicitly enables it,
+# cut BT_REG_ON power after ai-service has had a chance to
+# start (also covers any autostart). Web switch rebinds.
+( sleep 8
+  if grep -A2 '"bluetooth"' /etc/xiaoya/config.json 2>/dev/null | grep -q '"enabled": *true'; then
+    echo "bluetooth enabled in config, leaving on"
+  else
+    bluez-service stop
+  fi ) >/tmp/bluez-init.log 2>&1 &
 
 # --- CPU frequency: schedutil once cpufreq appears (needs
 # COMMON_CLK_SCPI kernel; no-op on kernels without cpufreq) ---
-( i=0; while [ ! -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && [  -lt 30 ]; do sleep 1; i=1; done
-  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-      [ -e "" ] && echo schedutil > "" 2>/dev/null
+( i=0
+  while [ ! -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] \
+        && [ $i -lt 30 ]; do
+      sleep 1; i=$((i + 1))
   done
-  echo "cpufreq governor: powersave" ) >/tmp/cpufreq.log 2>&1 &
+  for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      [ -e "$g" ] && echo schedutil > "$g"
+  done
+  echo "cpufreq governor now: \
+$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo none)" \
+) >/tmp/cpufreq.log 2>&1 &
 
 # --- helpers, all background + isolated, logs in /tmp ---
 echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
@@ -60,14 +129,20 @@ echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
 ( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
   audio-route; echo "audio-route done" ) >/tmp/audio-route.log 2>&1 &
 ( i=0; while [ ! -d /sys/class/leds ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
-  led all 12; echo "led initial dim 12 (36 mono channels)" ) >/tmp/led.log 2>&1 &
+  # Kernel pattern trigger has been spinning since probe;
+  # let it run while services come up, then take over.
+  sleep 6
+  for d in /sys/class/leds/ring:pos*:ch*; do
+      echo none > "$d/trigger" 2>/dev/null
+  done
+  led all 12; echo "led kernel pattern stopped, dim 12" ) >/tmp/led.log 2>&1 &
 
 # xiaoya-frontend: VAD-gated sherpa-onnx keyword spotting (transition
 # scheme, WAKE-EVAL.md). Background + supervisor-respawned,
 # failure-isolated; owns hw:0,3 (xiaoya-frontend-service stop hands capture
 # back to mic-vad; stop that before mic-test). Crash-loop falls
 # back to mic-vad-service automatically. Log /tmp/xiaoya-frontend.log.
-# Model load over NFS takes ~10 s after start.
+# Model load takes a few seconds after start.
 ( i=0; while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
   sleep 2; if grep -q '"frontend_mode": *"turen"' /etc/xiaoya/config.json 2>/dev/null; then turen-service start; else xiaoya-frontend-service start; fi ) >/tmp/frontend-init.log 2>&1 &
 
@@ -76,6 +151,32 @@ echo "[rootfs-init] starting wifi/ssh/audio/led helpers (logs /tmp/*.log)"
 # Enabled 2026-12-11: AD82584F invert=1 kernel verified on
 # hardware (Master 228/Ch 231, stock 120..220 scale, config 170).
 ( sleep 5; ai-service start ) >/tmp/ai-init.log 2>&1 &
+
+# --- user programs on the data volume -------------------------
+# /data/xiaoya/bin: user binaries/scripts, on PATH for login
+# shells (etc/profile.d/xiaoya-data.sh) and autostart scripts.
+# /data/xiaoya/autostart.d: executable scripts run in filename
+# order after system helpers, failure-isolated, logged to
+# /tmp/autostart.log. Create /data/xiaoya/autostart.d/disable
+# to skip all of them (debugging/rescue). Long-running programs
+# must background themselves (nohup ... &); each script gets
+# 60s in the foreground. Survives boot/rootfs updates.
+if grep -q ' /data ' /proc/mounts; then
+    mkdir -p /data/xiaoya/bin /data/xiaoya/autostart.d
+    if [ -e /data/xiaoya/autostart.d/disable ]; then
+        echo "[rootfs-init] user autostart disabled (disable file)"
+    else
+        ( export PATH="/data/xiaoya/bin:$PATH"
+          cd /data/xiaoya || exit 0
+          for s in /data/xiaoya/autostart.d/*; do
+              [ -f "$s" ] && [ -x "$s" ] || continue
+              echo "autostart: $s"
+              timeout 60 "$s" || echo "autostart: $s FAILED rc=$?"
+          done
+          echo "autostart: done" ) >/tmp/autostart.log 2>&1 &
+        echo "[rootfs-init] user autostart running (log /tmp/autostart.log)"
+    fi
+fi
 
 echo "[rootfs-init] helpers: led | volume | status | mic-test | amp-test | xiaoya-frontend-service | mic-vad-service | wifi-scan | chip-id | mtd-info | self-flash"
 echo "[rootfs-init] spawning serial shell"

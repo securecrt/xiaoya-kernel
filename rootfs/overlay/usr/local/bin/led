@@ -11,6 +11,7 @@
 #   led all <0-255>       ring all 36 channels to value
 #   led pos <0-35> <0-255>  single position to value
 #   led get               ring summary + per-position values
+#   led spin <seconds>    rotating comet, ~4.5s/rev (boot)
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 set +e
 LEDS=/sys/class/leds
@@ -41,6 +42,37 @@ case "${1:-get}" in
     v=$(clamp "${3:-0}")
     echo "$v" > "$d/brightness" 2>/dev/null || { echo "led: write failed for $(basename "$d")" >&2; exit 1; }
     echo "led: pos $n ($(basename "$d")) = $v" ;;
+  spin)
+    secs=$(clamp "${2:-10}")
+    # ordered device list pos0..pos35
+    devs=""
+    i=0
+    while [ "$i" -le 35 ]; do
+        devs="$devs $(posdev "$i")"
+        i=$((i + 1))
+    done
+    set -- $devs
+    for d in "$@"; do echo 0 > "$d/brightness" 2>/dev/null; done
+    frames=$((secs * 8))
+    head=0; f=0
+    while [ "$f" -lt "$frames" ]; do
+        # comet: head + 5 tail positions with decaying brightness
+        k=0
+        for v in 180 110 60 30 12 4; do
+            p=$(( (head - k + 36) % 36 ))
+            eval "d=\${$((p + 1))}"
+            echo "$v" > "$d/brightness" 2>/dev/null
+            k=$((k + 1))
+        done
+        # clear the position that just left the tail
+        p=$(( (head - 6 + 36) % 36 ))
+        eval "d=\${$((p + 1))}"
+        echo 0 > "$d/brightness" 2>/dev/null
+        head=$(( (head + 1) % 36 ))
+        f=$((f + 1))
+        sleep 0.12
+    done
+    echo "led: spin done (${secs}s)" ;;
   get)
     n=0; sum=0; max=0; vals=""
     i=0
