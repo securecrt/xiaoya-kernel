@@ -57,7 +57,7 @@ static int led_open_all(led_t *led)
         if (strncmp(e->d_name, "ring:pos", 8) != 0) continue;
         char path[PATH_MAX];
         snprintf(path, sizeof path, "/sys/class/leds/%s/brightness", e->d_name);
-        int fd = open(path, O_WRONLY);
+        int fd = open(path, O_WRONLY | O_CLOEXEC);
         if (fd >= 0) led->fds[led->count++] = fd;
     }
     closedir(d);
@@ -83,7 +83,11 @@ static void beep_async(void)
     if (pid == 0) {
         setsid();
         int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) { dup2(devnull, 1); dup2(devnull, 2); }
+        if (devnull >= 0) {
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            if (devnull > 2) close(devnull);
+        }
         execl("/usr/bin/aplay", "aplay", "-q", "-D", "hw:0,2",
               "/usr/local/share/wake-beep.wav", (char *)NULL);
         _exit(127);
@@ -347,21 +351,39 @@ static void wake_record_schedule(const char *source)
     strftime(wake_rec_pending.ts, sizeof wake_rec_pending.ts,
              "%Y%m%d-%H%M%S", &tmv);
 }
-/* child-side: write wav+json, rotate oldest beyond KEEP */
-static void wake_record_write(const int16_t *pcm9, int n,
-                              const char *ts, int lane, int joint,
-                              int sel, float prob, float avg,
-                              const float *lane_prob,
-                              const float *lane_avg,
-                              const char *source)
+/* background pthread: write wav+json, rotate oldest beyond KEEP.
+ * Serialised by wake_rec_write_mu so rotation and the static name
+ * buffer never race across back-to-back wakes, and without fork()
+ * in a multithreaded daemon (sherpa_worker holds malloc/stdio locks). */
+static pthread_mutex_t wake_rec_write_mu = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    int16_t *pcm9;
+    int n;
+    char ts[32];
+    int lane, joint, sel;
+    float prob, avg;
+    float lane_prob[BEAM_NUM], lane_avg[BEAM_NUM];
+    char source[32];
+} wake_rec_job_t;
+
+static void wake_record_write(const wake_rec_job_t *j)
 {
+    pthread_mutex_lock(&wake_rec_write_mu);
     mkdir(wake_record_dir, 0755);
     char base[256], path[320];
-    snprintf(base, sizeof base, "wake-%s-lane%d", ts, lane);
-    snprintf(path, sizeof path, "%s/%s.wav", wake_record_dir, base);
+    snprintf(base, sizeof base, "wake-%s-lane%d", j->ts, j->lane);
+    int nw = snprintf(path, sizeof path, "%s/%s.wav", wake_record_dir, base);
+    if (nw <= 0 || (size_t)nw >= sizeof path) {
+        pthread_mutex_unlock(&wake_rec_write_mu);
+        return;
+    }
     FILE *f = fopen(path, "wb");
-    if (!f) _exit(1);
-    uint32_t data = (uint32_t)n * 9 * 2;
+    if (!f) {
+        pthread_mutex_unlock(&wake_rec_write_mu);
+        return;
+    }
+    uint32_t data = (uint32_t)j->n * 9 * 2;
     uint8_t h[44] = {0};
     memcpy(h, "RIFF", 4); memcpy(h + 8, "WAVEfmt ", 8);
     memcpy(h + 36, "data", 4);
@@ -376,27 +398,32 @@ static void wake_record_write(const int16_t *pcm9, int n,
     v16 = 16; memcpy(h + 34, &v16, 2);
     memcpy(h + 40, &data, 4);
     fwrite(h, 1, 44, f);
-    fwrite(pcm9, 2, (size_t)n * 9, f);
+    fwrite(j->pcm9, 2, (size_t)j->n * 9, f);
     fclose(f);
-    snprintf(path, sizeof path, "%s/%s.json", wake_record_dir, base);
-    f = fopen(path, "w");
-    if (f) {
-        fprintf(f, "{\"ts\":\"%s\",\"lane\":%d,\"trigger_lane\":%d,\"joint\":%d,\"sel\":%d,"
-                   "\"prob\":%.3f,\"avg\":%.3f,\"source\":\"%s\","
-                   "\"rate\":%d,\"samples\":%d,\"channels\":9,"
-                   "\"layout\":\"ch0-7=beam0-7,ch8=selector_mono\","
-                   "\"lane_prob\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
-                   "\"lane_avg\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f]}\n",
-                ts, lane, lane, joint, sel, prob, avg, source, RATE, n,
-                lane_prob[0], lane_prob[1], lane_prob[2], lane_prob[3],
-                lane_prob[4], lane_prob[5], lane_prob[6], lane_prob[7],
-                lane_avg[0], lane_avg[1], lane_avg[2], lane_avg[3],
-                lane_avg[4], lane_avg[5], lane_avg[6], lane_avg[7]);
-        fclose(f);
+    int nj = snprintf(path, sizeof path, "%s/%s.json", wake_record_dir, base);
+    if (nj > 0 && (size_t)nj < sizeof path) {
+        f = fopen(path, "w");
+        if (f) {
+            fprintf(f, "{\"ts\":\"%s\",\"lane\":%d,\"trigger_lane\":%d,\"joint\":%d,\"sel\":%d,"
+                       "\"prob\":%.3f,\"avg\":%.3f,\"source\":\"%s\","
+                       "\"rate\":%d,\"samples\":%d,\"channels\":9,"
+                       "\"layout\":\"ch0-7=beam0-7,ch8=selector_mono\","
+                       "\"lane_prob\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
+                       "\"lane_avg\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f]}\n",
+                    j->ts, j->lane, j->lane, j->joint, j->sel, j->prob, j->avg, j->source, RATE, j->n,
+                    j->lane_prob[0], j->lane_prob[1], j->lane_prob[2], j->lane_prob[3],
+                    j->lane_prob[4], j->lane_prob[5], j->lane_prob[6], j->lane_prob[7],
+                    j->lane_avg[0], j->lane_avg[1], j->lane_avg[2], j->lane_avg[3],
+                    j->lane_avg[4], j->lane_avg[5], j->lane_avg[6], j->lane_avg[7]);
+            fclose(f);
+        }
     }
     /* rotation: names sort by timestamp; drop oldest pairs */
     DIR *d = opendir(wake_record_dir);
-    if (!d) _exit(0);
+    if (!d) {
+        pthread_mutex_unlock(&wake_rec_write_mu);
+        return;
+    }
     static char names[4096][64];
     int cnt = 0;
     struct dirent *e;
@@ -408,22 +435,35 @@ static void wake_record_write(const int16_t *pcm9, int n,
     }
     closedir(d);
     for (int i = 0; i < cnt; i++)
-        for (int j = i + 1; j < cnt; j++)
-            if (strcmp(names[i], names[j]) > 0) {
+        for (int j2 = i + 1; j2 < cnt; j2++)
+            if (strcmp(names[i], names[j2]) > 0) {
                 char tmp[64];
                 memcpy(tmp, names[i], 64);
-                memcpy(names[i], names[j], 64);
-                memcpy(names[j], tmp, 64);
+                memcpy(names[i], names[j2], 64);
+                memcpy(names[j2], tmp, 64);
             }
     for (int i = 0; i + WAKE_RECORD_KEEP < cnt; i++) {
-        snprintf(path, sizeof path, "%s/%s", wake_record_dir, names[i]);
-        unlink(path);
-        size_t L = strlen(path);
-        memcpy(path + L - 4, ".json", 6);
-        unlink(path);
+        size_t nl = strlen(names[i]);
+        int rw = snprintf(path, sizeof path, "%s/%s", wake_record_dir, names[i]);
+        if (rw > 0 && (size_t)rw < sizeof path) unlink(path);
+        if (nl > 4) {
+            int rj = snprintf(path, sizeof path, "%s/%.*s.json",
+                              wake_record_dir, (int)(nl - 4), names[i]);
+            if (rj > 0 && (size_t)rj < sizeof path) unlink(path);
+        }
     }
-    _exit(0);
+    pthread_mutex_unlock(&wake_rec_write_mu);
 }
+
+static void *wake_record_thread(void *arg)
+{
+    wake_rec_job_t *j = arg;
+    wake_record_write(j);
+    free(j->pcm9);
+    free(j);
+    return NULL;
+}
+
 static void wake_record_tick(void)
 {
     if (!wake_rec_pending.countdown) return;
@@ -432,8 +472,11 @@ static void wake_record_tick(void)
     int n = (int)(wake.ring_filled < RING_SAMPLES
                       ? wake.ring_filled : RING_SAMPLES);
     if (n <= 0) return;
-    int16_t *pcm9 = malloc((size_t)n * 9 * sizeof(int16_t));
-    if (!pcm9) return;
+    wake_rec_job_t *job = calloc(1, sizeof *job);
+    if (!job) return;
+    job->pcm9 = malloc((size_t)n * 9 * sizeof(int16_t));
+    if (!job->pcm9) { free(job); return; }
+    job->n = n;
     long mpos = wake.ring_pos, lpos = wake.lane_ring_pos;
     for (int i = 0; i < n; i++) {
         long mi = (mpos - n + i) % RING_SAMPLES;
@@ -445,32 +488,39 @@ static void wake_record_tick(void)
             float lv = wake.lane_ring_filled > 0
                            ? wake.lane_ring[c][li] : mv;
             double a = lv * 32767.0;
-            pcm9[i * 9 + c] = (int16_t)(a > 32767 ? 32767
-                                        : a < -32768 ? -32768 : a);
+            job->pcm9[i * 9 + c] = (int16_t)(a > 32767 ? 32767
+                                             : a < -32768 ? -32768 : a);
         }
         double b = mv * 32767.0;
-        pcm9[i * 9 + 8] = (int16_t)(b > 32767 ? 32767
-                                    : b < -32768 ? -32768 : b);
+        job->pcm9[i * 9 + 8] = (int16_t)(b > 32767 ? 32767
+                                         : b < -32768 ? -32768 : b);
     }
-    char ts[32], source[32];
-    snprintf(ts, sizeof ts, "%s", wake_rec_pending.ts);
-    snprintf(source, sizeof source, "%s", wake_rec_pending.source);
-    int joint = wake_rec_pending.joint, sel = wake_rec_pending.sel;
-    float prob = wake_rec_pending.prob, avg = wake_rec_pending.avg;
-    float lane_prob[BEAM_NUM], lane_avg[BEAM_NUM];
-    memcpy(lane_prob, wake_rec_pending.lane_prob, sizeof lane_prob);
-    memcpy(lane_avg, wake_rec_pending.lane_avg, sizeof lane_avg);
-    pid_t pid = fork();
-    if (pid == 0) {
-        setsid();
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); }
-        wake_record_write(pcm9, n, ts, lane, joint, sel,
-                          prob, avg, lane_prob, lane_avg, source);
+    snprintf(job->ts, sizeof job->ts, "%s", wake_rec_pending.ts);
+    snprintf(job->source, sizeof job->source, "%s", wake_rec_pending.source);
+    job->lane = lane;
+    job->joint = wake_rec_pending.joint;
+    job->sel = wake_rec_pending.sel;
+    job->prob = wake_rec_pending.prob;
+    job->avg = wake_rec_pending.avg;
+    memcpy(job->lane_prob, wake_rec_pending.lane_prob, sizeof job->lane_prob);
+    memcpy(job->lane_avg, wake_rec_pending.lane_avg, sizeof job->lane_avg);
+    char log_ts[32];
+    snprintf(log_ts, sizeof log_ts, "%s", job->ts);
+    float log_prob = job->prob;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&th, &attr, wake_record_thread, job);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        fe_log("WAKE_RECORD_SAVE_FAILED pthread_create=%d", rc);
+        free(job->pcm9);
+        free(job);
+        return;
     }
-    free(pcm9);
     fe_log("WAKE_RECORD_SAVE ts=%s lane=%d prob=%.3f dir=%s",
-           ts, lane, prob, wake_record_dir);
+           log_ts, lane, log_prob, wake_record_dir);
 }
 
 /* One wake action, whichever path decided it (mww direct,
@@ -681,7 +731,10 @@ int frontend_run(const frontend_config_t *cfg)
                 pfds[np].fd = ipc.listen_fd; pfds[np].events = POLLIN; pfds[np].revents = 0; np++;
             }
             if (ipc.client_fd >= 0) {
-                pfds[np].fd = ipc.client_fd; pfds[np].events = POLLIN; pfds[np].revents = 0; np++;
+                pfds[np].fd = ipc.client_fd;
+                pfds[np].events = POLLIN | (ipc.out_len > 0 ? POLLOUT : 0);
+                pfds[np].revents = 0;
+                np++;
             }
             uint8_t *mic_ptr = NULL;
             size_t mic_space = capture_mic_space(&cap, &mic_ptr);

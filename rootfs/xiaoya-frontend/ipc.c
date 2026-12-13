@@ -47,7 +47,7 @@ void ipc_close_client(ipc_t *ipc, const char *why)
         close(ipc->client_fd);
         ipc->client_fd = -1;
     }
-    ipc->out_head = ipc->out_len = 0;
+    ipc->out_head = ipc->out_len = ipc->out_frame_rem = 0;
     ipc->in_len = 0;
     ipc->agg_n = 0;
     ipc->mode = IPC_MODE_IDLE;
@@ -59,8 +59,17 @@ static int ipc_enqueue(ipc_t *ipc, int type, const void *payload, uint16_t len)
     size_t total = 16 + len;
     if (ipc->out_len + total > IPC_OUT_CAP) {
         if (type == IPC_AUDIO) { ipc->dropped++; return -1; }
-        /* control/wake must get through: shed queued audio */
-        ipc->out_head = ipc->out_len = 0;
+        /* control/wake must get through: shed queued frames after
+         * any in-flight partial frame so binary framing stays intact. */
+        if (ipc->out_frame_rem > 0) {
+            ipc->out_len = ipc->out_frame_rem;
+            if (ipc->out_len + total > IPC_OUT_CAP) {
+                ipc_close_client(ipc, "out overflow");
+                return -1;
+            }
+        } else {
+            ipc->out_head = ipc->out_len = 0;
+        }
     }
     uint8_t hdr[16];
     uint16_t magic = IPC_MAGIC;
@@ -90,8 +99,22 @@ void ipc_flush(ipc_t *ipc)
         if (chunk > ipc->out_len) chunk = ipc->out_len;
         ssize_t w = write(ipc->client_fd, ipc->out + ipc->out_head, chunk);
         if (w > 0) {
-            ipc->out_head = (ipc->out_head + (size_t)w) % IPC_OUT_CAP;
-            ipc->out_len -= (size_t)w;
+            size_t left = (size_t)w;
+            while (left > 0) {
+                if (ipc->out_frame_rem == 0) {
+                    /* At a frame boundary: read 16-bit LE payload len. */
+                    uint16_t flen = (uint16_t)ipc->out[(ipc->out_head + 4) % IPC_OUT_CAP] |
+                                    ((uint16_t)ipc->out[(ipc->out_head + 5) % IPC_OUT_CAP] << 8);
+                    ipc->out_frame_rem = 16u + (size_t)flen;
+                    if (ipc->out_frame_rem > ipc->out_len)
+                        ipc->out_frame_rem = ipc->out_len;
+                }
+                size_t step = left < ipc->out_frame_rem ? left : ipc->out_frame_rem;
+                ipc->out_head = (ipc->out_head + step) % IPC_OUT_CAP;
+                ipc->out_len -= step;
+                ipc->out_frame_rem -= step;
+                left -= step;
+            }
         } else if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
             return;
         } else {
@@ -236,11 +259,10 @@ static void ipc_handle_control(ipc_t *ipc, const uint8_t *payload, uint16_t len)
 void ipc_service(ipc_t *ipc, const char *aec_state)
 {
     if (ipc->listen_fd >= 0) {
-        int fd = accept(ipc->listen_fd, NULL, NULL);
+        int fd = accept4(ipc->listen_fd, NULL, NULL,
+                         SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd >= 0) {
             if (ipc_connected(ipc)) ipc_close_client(ipc, "replaced");
-            int fl = fcntl(fd, F_GETFL, 0);
-            if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
             ipc->client_fd = fd;
             ipc->mode = IPC_MODE_IDLE;
             fe_log("IPC_CLIENT_CONNECTED");
@@ -273,8 +295,13 @@ void ipc_service(ipc_t *ipc, const char *aec_state)
             }
             if (ipc->in_len < 16u + len) break;
             int type = ipc->in[3];
-            if (type == IPC_CONTROL)
+            if (type == IPC_CONTROL) {
                 ipc_handle_control(ipc, ipc->in + 16, len);
+                /* ipc_handle_control flushes and may close the client
+                 * (resetting in_len to 0); bail before memmove to avoid
+                 * size_t underflow. */
+                if (!ipc_connected(ipc)) return;
+            }
             /* HELLO and anything else: no action needed */
             memmove(ipc->in, ipc->in + 16 + len, ipc->in_len - 16 - len);
             ipc->in_len -= 16 + len;
@@ -292,7 +319,7 @@ void ipc_set_record_cb(ipc_t *ipc, ipc_sherpa_cb cb, void *ctx)
 int ipc_listen(ipc_t *ipc, const char *path)
 {
     if (!path || !strcmp(path, "none")) return -1;
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) { perror("ipc socket"); return -1; }
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof addr);

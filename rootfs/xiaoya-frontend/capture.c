@@ -36,7 +36,7 @@ static int pcm_open(const char *dev, int channels, int rate,
                     unsigned buf_min, unsigned period_min,
                     const char *label)
 {
-    int fd = open(dev, O_RDONLY | O_NONBLOCK);
+    int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) { perror("open pcm"); return -1; }
     struct snd_pcm_hw_params p;
     memset(&p, 0, sizeof p);

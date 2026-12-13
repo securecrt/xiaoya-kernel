@@ -39,6 +39,7 @@ struct ipc {
     int agg_n;
     uint8_t out[IPC_OUT_CAP];
     size_t out_head, out_len; /* ring: head=read pos */
+    size_t out_frame_rem;     /* unsent bytes left in head frame (0 = boundary) */
     uint8_t in[8192];
     size_t in_len;
     ipc_sherpa_cb sherpa_cb;
