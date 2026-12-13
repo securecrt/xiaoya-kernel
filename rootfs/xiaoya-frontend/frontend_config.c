@@ -43,13 +43,13 @@ void frontend_config_defaults(frontend_config_t *cfg)
     cfg->stats_sec = 10.0;
     cfg->duration = 0;
     cfg->use_aec = 1;
-    cfg->ref_delay_ms = 40;   /* loopback->mic acoustic delay measured
-                                 785 samples (49 ms) by cross-correlation
-                                 on AEC dumps; aligning ref 40 ms early
-                                 puts the echo near the filter head so a
-                                 100 ms tail converges on short TTS
-                                 bursts (offline burst ERLE 6.6->18.7 dB
-                                 with denoise+align+tail, 2026-12-11) */
+    cfg->ref_delay_ms = 0;    /* ref is now paired via cap->align_offset
+                                 (measured ref_total - mic_recv_total at
+                                 startup), which cancels the variable
+                                 35-68ms mic/ref open gap automatically;
+                                 true DAC+acoustic delay (~3ms, +47 samples)
+                                 lands directly at the head of the 96ms
+                                 Speex AEC tail (causal, ~17+ dB ERLE). */
     cfg->ref_gain_db = 0.0;
     cfg->aec_gain_db = 0.0;    /* mic+ref common staging gain;
                                   gain ranging (aec_mc.h, 11.6)

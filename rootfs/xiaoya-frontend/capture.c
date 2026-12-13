@@ -213,6 +213,7 @@ int capture_drift_check(capture_t *cap, int ref_delay_ms)
         cap->align_offset = off; cap->align_set = 1;
         fe_log("AEC_ALIGN ref_minus_mic=%ld samples (%.1fms) ref_delay=%dms",
                off, off * 1000.0 / RATE, ref_delay_ms);
+        return 1;
     } else if (cap->align_set &&
                labs(off - cap->align_offset - cap->ref_shift) >
                    AEC_RESYNC_SAMPLES) {
@@ -385,7 +386,8 @@ double capture_ref_frame(capture_t *cap, long ref_delay_samples,
                          double *ref_sumsq_out)
 {
     double ref_sumsq = 0;
-    long ref_start = cap->mic_total - ref_delay_samples + cap->ref_shift;
+    long base_off = cap->align_set ? cap->align_offset : 0;
+    long ref_start = cap->mic_total + base_off - ref_delay_samples + cap->ref_shift;
     long ref_oldest = cap->ref_total - REF_RING_SAMPLES;
     for (int i = 0; i < FRAME; i++) {
         long idx = ref_start + i;
