@@ -179,9 +179,19 @@ static void aec_block(aec_mc_t *a, double aec_gain, double ref_gain)
      * least never land mid-playback (preprocess absolute-
      * scale estimates would mismatch the residual spectrum):
      * quiet only counts on all-zero reference blocks */
+    /* Judge silence on the staged reference, as the
+     * canceller shortcut below does: the ref high-pass
+     * tail decays into float denormals and never reaches
+     * exact zero while the playback stream stays open, so
+     * an exact-zero test would latch a stepped-down scale
+     * forever. Below half an s16 LSB at the current scale
+     * the staged reference is all zeros. */
     int ref_zero = 1;
     for (int i = 0; i < AEC_FRAME * AEC_REFS; i++)
-        if (a->in_ref[i] != 0.0f) { ref_zero = 0; break; }
+        if (fabs((double)a->in_ref[i]) * ref_gain *
+                a->stage_scale >= 0.5 / 32767.0) {
+            ref_zero = 0; break;
+        }
     if (a->stage_scale < 1.0 && ref_zero &&
         peak * a->stage_scale < AEC_STAGE_UP_PEAK) {
         if (++a->stage_quiet_blocks >= AEC_STAGE_UP_BLOCKS) {
