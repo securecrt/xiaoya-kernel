@@ -71,6 +71,7 @@ static const void *sherpa_load(wake_t *w)
         "x iǎo y ǎ x iǎo y ǎ @小雅小雅\n"
         "x iǎo y ǎ b ō f àng y īn y uè :2.0 #0.15 @小雅播放音乐\n"
         "x iǎo y ǎ j īn t iān t iān q ì :2.0 #0.15 @小雅今天天气\n"
+        "x iǎo y ǎ m íng t iān t iān q ì :2.0 #0.15 @小雅明天天气\n"
         "x ià y ī sh ǒu :1.8 #0.22 @下一首\n"
         "sh àng y ī sh ǒu :1.8 #0.22 @上一首\n"
         "z àn t íng b ō f àng :1.8 #0.22 @暂停播放\n"
