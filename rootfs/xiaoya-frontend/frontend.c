@@ -1376,11 +1376,12 @@ int frontend_run(const frontend_config_t *cfg)
         {
             wake_sherpa_stats_t sh_st;
             wake_sherpa_stats(&wake, &sh_st);
+            double min_speech_dur = (ipc.mode == IPC_MODE_MUSIC) ? 0.35 : 0.8;
             if (sh_st.confirm && sh_st.ready &&
                 now >= wake.cooldown_until &&
                 ipc.mode != IPC_MODE_SESSION && ipc.mode != IPC_MODE_MUTED &&
                 fe_now_mono() >= ipc.suppress_until &&
-                ((vad.in_speech && now - vad.speech_start_t >= 0.8 &&
+                ((vad.in_speech && now - vad.speech_start_t >= min_speech_dur &&
                   now >= sherpa_seg_next_check) ||
                  (!vad.in_speech && sherpa_seg_next_check > 0))) {
                 int seg_end_check = !vad.in_speech;

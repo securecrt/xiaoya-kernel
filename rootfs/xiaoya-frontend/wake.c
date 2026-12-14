@@ -69,11 +69,11 @@ static const void *sherpa_load(wake_t *w)
 #undef SH_SYM
     static const char keywords[] =
         "x iǎo y ǎ x iǎo y ǎ @小雅小雅\n"
-        "x ià y ī sh ǒu :1.5 #0.35 @下一首\n"
-        "sh àng y ī sh ǒu :1.5 #0.35 @上一首\n"
-        "z àn t íng b ō f àng :1.5 #0.35 @暂停播放\n"
-        "sh ēng y īn d à y ī d iǎn :1.5 #0.35 @声音大一点\n"
-        "sh ēng y īn x iǎo y ī d iǎn :1.5 #0.35 @声音小一点\n";
+        "x ià y ī sh ǒu :1.8 #0.25 @下一首\n"
+        "sh àng y ī sh ǒu :1.8 #0.25 @上一首\n"
+        "z àn t íng b ō f àng :1.8 #0.25 @暂停播放\n"
+        "sh ēng y īn d à y ī d iǎn :1.8 #0.25 @声音大一点\n"
+        "sh ēng y īn x iǎo y ī d iǎn :1.8 #0.25 @声音小一点\n";
     ShSpotterConfig cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.feat_config.sample_rate = RATE;
