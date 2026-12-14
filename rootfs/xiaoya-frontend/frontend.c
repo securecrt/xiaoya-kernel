@@ -1320,7 +1320,7 @@ int frontend_run(const frontend_config_t *cfg)
                     const char *kw = res.keyword[0] ? res.keyword : "小雅小雅";
                     int is_wake = strcmp(kw, "小雅小雅") == 0;
                     int is_global_cmd = strcmp(kw, "小雅播放音乐") == 0 ||
-                                        strcmp(kw, "小雅今天天气怎么样") == 0;
+                                        strcmp(kw, "小雅今天天气") == 0;
                     int is_music_only = !is_wake && !is_global_cmd;
                     if (is_music_only && ipc.mode != IPC_MODE_MUSIC) {
                         fe_log("SHERPA_CMD_IGNORED keyword=%s mode=%s",
