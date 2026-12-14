@@ -16,13 +16,18 @@ if [ ! -d faad2-2.11.2 ]; then
     tar xzf faad2.tar.gz
 fi
 cd faad2-2.11.2
+rm -rf build
+FAAD_CFLAGS="-O3 -mcpu=cortex-a53+crc+crypto -flto=auto -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections -DNDEBUG"
 cmake -B build \
     -DCMAKE_SYSTEM_NAME=Linux \
     -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER=aarch64-buildroot-linux-gnu-gcc \
+    -DCMAKE_AR="$TOOLCHAIN/aarch64-buildroot-linux-gnu-gcc-ar" \
+    -DCMAKE_RANLIB="$TOOLCHAIN/aarch64-buildroot-linux-gnu-gcc-ranlib" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="$FAAD_CFLAGS" \
     -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_EXE_LINKER_FLAGS=-static
+    -DCMAKE_EXE_LINKER_FLAGS="-static -flto=auto -Wl,--gc-sections"
 cmake --build build -j"$(nproc)"
 aarch64-buildroot-linux-gnu-strip build/faad
 cp build/faad "$SCRIPT_DIR/../overlay/usr/local/bin/faad"
