@@ -140,6 +140,7 @@ typedef struct {
     double submit_t;   /* fe_elapsed() at submission */
     double queue_ms;   /* submit -> decode start */
     double decode_ms;  /* decode wall time on the worker */
+    char keyword[64];  /* matched keyword (e.g. "小雅小雅" or music command) */
 } wake_sherpa_result_t;
 
 /* Segment-check cadence: at least 1 s between submissions

@@ -573,10 +573,11 @@ static void wake_record_tick(void)
  * mww+sherpa-confirm result, sherpa segment result): gain
  * normalisation, IPC WAKE, LED flash, cooldown, model reset. */
 static void fire_wake(const frontend_config_t *cfg, double now,
-                      const char *source,
+                      const char *keyword, const char *source,
                       const gain_snap_t *snap, int use_segment,
                       double *flash_start, double *flash_until)
 {
+    if (!keyword || !keyword[0]) keyword = "小雅小雅";
     wake.wakes++;
     if (beam.mode == BEAM_EIGHT) {
         if (selector.selected >= 0 && selector.selected < BEAM_NUM)
@@ -587,11 +588,11 @@ static void fire_wake(const frontend_config_t *cfg, double now,
     *flash_start = now; *flash_until = now + 0.9;
     wake.cooldown_until = now + 2.5;
     apply_wake_gain(cfg, source, snap, use_segment);
-    ipc_send_wake(&ipc, "小雅小雅", gain.gain_db);
+    ipc_send_wake(&ipc, keyword, gain.gain_db);
     if (cfg->use_beep && !cfg->use_stdin && !ipc_connected(&ipc))
         beep_async();
-    fe_log("WAKE_ACTION #%ld keyword=小雅小雅 source=%s lane=%d joint=%d lock=%d sel=%d prob=%.3f avg=%.3f",
-           wake.wakes, source, wake.trigger_lane, wake.trigger_joint,
+    fe_log("WAKE_ACTION #%ld keyword=%s source=%s lane=%d joint=%d lock=%d sel=%d prob=%.3f avg=%.3f",
+           wake.wakes, keyword, source, wake.trigger_lane, wake.trigger_joint,
            active_beam, selector.selected,
            wake.last_prob, wake.last_avg);
     wake_record_schedule(source);
@@ -1240,7 +1241,7 @@ int frontend_run(const frontend_config_t *cfg)
                 fe_log("MWW_DIRECT lane=%d sherpa loading, "
                        "confirm unavailable prob=%.3f avg=%.3f",
                        trig_lane, wake.last_prob, wake.last_avg);
-                fire_wake(cfg, now, "mww-direct", &snap, 1,
+                fire_wake(cfg, now, "小雅小雅", "mww-direct", &snap, 1,
                           &flash_start, &flash_until);
             } else if (sh_st.confirm) {
                 gain_snap_t snap = gain_snapshot();
@@ -1263,7 +1264,7 @@ int frontend_run(const frontend_config_t *cfg)
                     fe_log("MWW_DIRECT lane=%d sherpa submit "
                            "unavailable prob=%.3f avg=%.3f",
                            trig_lane, wake.last_prob, wake.last_avg);
-                    fire_wake(cfg, now, "mww-direct", &snap, 1,
+                    fire_wake(cfg, now, "小雅小雅", "mww-direct", &snap, 1,
                               &flash_start, &flash_until);
                 } else {
                     fe_log("MWW_CONFIRM_PENDING epoch=%ld lane=%d sel=%d prob=%.3f avg=%.3f",
@@ -1272,7 +1273,7 @@ int frontend_run(const frontend_config_t *cfg)
                 }
             } else {
                 gain_snap_t snap = gain_snapshot();
-                fire_wake(cfg, now, "mww-direct", &snap, 1,
+                fire_wake(cfg, now, "小雅小雅", "mww-direct", &snap, 1,
                           &flash_start, &flash_until);
             }
         }
@@ -1315,23 +1316,32 @@ int frontend_run(const frontend_config_t *cfg)
                     fe_log("SHERPA_EXPIRED kind=%d epoch=%ld age=%.2fs decode_ms=%.0f discarded",
                            res.kind, res.epoch, age, res.decode_ms);
                 } else if (res.fired && !suppressed) {
-                    if (res.kind == WAKE_SHERPA_CONFIRM)
-                        confirm_epoch = 0;
-                    sherpa_seg_next_check = 0;
-                    fe_log("SHERPA_FIRED kind=%d epoch=%ld lane=%d queue_ms=%.0f decode_ms=%.0f",
-                           res.kind, res.epoch, res.lane, res.queue_ms,
-                           res.decode_ms);
-                    gain_snap_t snap = sherpa_snap;
-                    if (res.epoch != sherpa_snap_epoch)
-                        snap.valid = 0;
-                    fire_wake(cfg, now,
-                              res.kind == WAKE_SHERPA_CONFIRM
-                                  ? "mww+sherpa-confirm"
-                                  : (res.seg_end ? "sherpa-segment-end"
-                                                 : "sherpa-segment"),
-                              &snap,
-                              res.kind == WAKE_SHERPA_CONFIRM,
-                              &flash_start, &flash_until);
+                    const char *kw = res.keyword[0] ? res.keyword : "小雅小雅";
+                    int is_music_cmd = strcmp(kw, "小雅小雅") != 0;
+                    if (is_music_cmd && ipc.mode != IPC_MODE_MUSIC) {
+                        fe_log("SHERPA_CMD_IGNORED keyword=%s mode=%s",
+                               kw, ipc_mode_name(ipc.mode));
+                    } else {
+                        if (res.kind == WAKE_SHERPA_CONFIRM)
+                            confirm_epoch = 0;
+                        sherpa_seg_next_check = 0;
+                        fe_log("SHERPA_FIRED kind=%d keyword=%s epoch=%ld lane=%d queue_ms=%.0f decode_ms=%.0f",
+                               res.kind, kw, res.epoch, res.lane, res.queue_ms,
+                               res.decode_ms);
+                        gain_snap_t snap = sherpa_snap;
+                        if (res.epoch != sherpa_snap_epoch)
+                            snap.valid = 0;
+                        fire_wake(cfg, now, kw,
+                                  is_music_cmd
+                                      ? "sherpa-music-cmd"
+                                      : (res.kind == WAKE_SHERPA_CONFIRM
+                                             ? "mww+sherpa-confirm"
+                                             : (res.seg_end ? "sherpa-segment-end"
+                                                            : "sherpa-segment")),
+                                  &snap,
+                                  res.kind == WAKE_SHERPA_CONFIRM,
+                                  &flash_start, &flash_until);
+                    }
                 } else if (res.kind == WAKE_SHERPA_CONFIRM) {
                     confirm_epoch = 0;
                     if (res.fired) {

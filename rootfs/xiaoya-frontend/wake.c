@@ -68,7 +68,12 @@ static const void *sherpa_load(wake_t *w)
     SH_SYM(w->sh_version, "SherpaOnnxGetVersionStr");
 #undef SH_SYM
     static const char keywords[] =
-        "x iǎo y ǎ x iǎo y ǎ @小雅小雅\n";
+        "x iǎo y ǎ x iǎo y ǎ @小雅小雅\n"
+        "x ià y ī sh ǒu :1.5 #0.35 @下一首\n"
+        "sh àng y ī sh ǒu :1.5 #0.35 @上一首\n"
+        "z àn t íng b ō f àng :1.5 #0.35 @暂停播放\n"
+        "sh ēng y īn d à y ī d iǎn :1.5 #0.35 @声音大一点\n"
+        "sh ēng y īn x iǎo y ī d iǎn :1.5 #0.35 @声音小一点\n";
     ShSpotterConfig cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.feat_config.sample_rate = RATE;
@@ -116,8 +121,10 @@ static void sherpa_unload(wake_t *w, const void *spotter)
  * check (same 2 s ring, same RMS normalisation to -22 dBFS,
  * same trailing-silence second pass) - only the executing
  * thread changed, so detection behaviour does not. */
-static int sherpa_decode_snapshot(wake_t *w, float *buf, int len)
+static int sherpa_decode_snapshot(wake_t *w, float *buf, int len,
+                                  int allow_commands, char *kw_out, size_t kw_cap)
 {
+    if (kw_out && kw_cap > 0) kw_out[0] = 0;
     const void *stream = w->sh_create_stream(w->sh_spotter);
     if (!stream) return 0;
     double ss = 0;
@@ -137,8 +144,15 @@ static int sherpa_decode_snapshot(wake_t *w, float *buf, int len)
         while (w->sh_ready(w->sh_spotter, stream)) {
             w->sh_decode(w->sh_spotter, stream);
             const ShResult *r = w->sh_result(w->sh_spotter, stream);
-            if (r && r->keyword && !strcmp(r->keyword, "小雅小雅"))
-                fired = 1;
+            if (r && r->keyword && r->keyword[0]) {
+                int is_wake = !strcmp(r->keyword, "小雅小雅");
+                if (is_wake || allow_commands) {
+                    fired = 1;
+                    if (kw_out && kw_cap > 0) {
+                        snprintf(kw_out, kw_cap, "%s", r->keyword);
+                    }
+                }
+            }
             if (r) w->sh_destroy_result(r);
             if (fired) break;
         }
@@ -214,7 +228,9 @@ static void *sherpa_worker(void *arg)
             res.queue_ms = (fe_elapsed() - res.submit_t) * 1000.0;
             if (res.queue_ms < 0) res.queue_ms = 0;
             pthread_mutex_unlock(&w->sherpa_mu);
-            res.fired = sherpa_decode_snapshot(w, run_buf, len);
+            int allow_cmd = (res.kind == WAKE_SHERPA_SEGMENT);
+            res.fired = sherpa_decode_snapshot(w, run_buf, len, allow_cmd,
+                                               res.keyword, sizeof res.keyword);
             res.decode_ms = (fe_now_mono() - t0) * 1000.0;
             pthread_mutex_lock(&w->sherpa_mu);
             w->job_running = 0;
