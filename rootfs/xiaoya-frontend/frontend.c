@@ -804,13 +804,25 @@ int frontend_run(const frontend_config_t *cfg)
             continue;
         }
         if (sleeping) {
-            sleeping = 0;
             capture_init(&cap, cfg->use_notch);
             if (capture_open(&cap, cfg->dev, cfg->ref_dev,
                              cfg->use_stdin, cfg->use_aec) < 0) {
-                fe_log("EXIT_SLEEP capture_open failed");
-                break;
+                fe_log("EXIT_SLEEP capture_open failed, retrying in 500ms");
+                struct pollfd rpfds[2];
+                int rnp = 0;
+                if (ipc.listen_fd >= 0) {
+                    rpfds[rnp].fd = ipc.listen_fd; rpfds[rnp].events = POLLIN; rpfds[rnp].revents = 0; rnp++;
+                }
+                if (ipc.client_fd >= 0) {
+                    rpfds[rnp].fd = ipc.client_fd;
+                    rpfds[rnp].events = POLLIN | (ipc.out_len > 0 ? POLLOUT : 0);
+                    rpfds[rnp].revents = 0;
+                    rnp++;
+                }
+                poll(rpfds, rnp, 500);
+                continue;
             }
+            sleeping = 0;
             aec.active = (cfg->use_aec && cap.ref_fd >= 0);
             if (aec.active && aec_mc_start(&aec) < 0) {
                 fe_log("EXIT_SLEEP AEC_REINIT_FAILED - degrading to no-AEC");
