@@ -1317,8 +1317,11 @@ int frontend_run(const frontend_config_t *cfg)
                            res.kind, res.epoch, age, res.decode_ms);
                 } else if (res.fired && !suppressed) {
                     const char *kw = res.keyword[0] ? res.keyword : "小雅小雅";
-                    int is_music_cmd = strcmp(kw, "小雅小雅") != 0;
-                    if (is_music_cmd && ipc.mode != IPC_MODE_MUSIC) {
+                    int is_wake = strcmp(kw, "小雅小雅") == 0;
+                    int is_global_cmd = strcmp(kw, "小雅播放音乐") == 0 ||
+                                        strcmp(kw, "小雅今天天气怎么样") == 0;
+                    int is_music_only = !is_wake && !is_global_cmd;
+                    if (is_music_only && ipc.mode != IPC_MODE_MUSIC) {
                         fe_log("SHERPA_CMD_IGNORED keyword=%s mode=%s",
                                kw, ipc_mode_name(ipc.mode));
                     } else {
@@ -1332,8 +1335,8 @@ int frontend_run(const frontend_config_t *cfg)
                         if (res.epoch != sherpa_snap_epoch)
                             snap.valid = 0;
                         fire_wake(cfg, now, kw,
-                                  is_music_cmd
-                                      ? "sherpa-music-cmd"
+                                  !is_wake
+                                      ? (is_global_cmd ? "sherpa-global-cmd" : "sherpa-music-cmd")
                                       : (res.kind == WAKE_SHERPA_CONFIRM
                                              ? "mww+sherpa-confirm"
                                              : (res.seg_end ? "sherpa-segment-end"

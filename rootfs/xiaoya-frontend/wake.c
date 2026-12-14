@@ -69,6 +69,8 @@ static const void *sherpa_load(wake_t *w)
 #undef SH_SYM
     static const char keywords[] =
         "x iǎo y ǎ x iǎo y ǎ @小雅小雅\n"
+        "x iǎo y ǎ b ō f àng y īn y uè :1.8 #0.25 @小雅播放音乐\n"
+        "x iǎo y ǎ j īn t iān t iān q ì z ěn m e y àng :1.8 #0.25 @小雅今天天气怎么样\n"
         "x ià y ī sh ǒu :1.8 #0.25 @下一首\n"
         "sh àng y ī sh ǒu :1.8 #0.25 @上一首\n"
         "z àn t íng b ō f àng :1.8 #0.25 @暂停播放\n"
