@@ -806,6 +806,7 @@ int frontend_run(const frontend_config_t *cfg)
         }
         if (sleeping) {
             capture_init(&cap, cfg->use_notch);
+            capture_notch_init(&cap);
             if (capture_open(&cap, cfg->dev, cfg->ref_dev,
                              cfg->use_stdin, cfg->use_aec) < 0) {
                 fe_log("EXIT_SLEEP capture_open failed, retrying in 500ms");
