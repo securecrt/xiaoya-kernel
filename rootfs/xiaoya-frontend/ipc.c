@@ -35,7 +35,7 @@ void ipc_shutdown(ipc_t *ipc, const char *path)
 #define IPC_MAGIC 0x5841
 enum { IPC_HELLO = 1, IPC_WAKE = 2, IPC_AUDIO = 3, IPC_STATUS = 4,
        IPC_CONTROL = 5, IPC_ACK = 6 };
-static const char *ipc_mode_names[] = { "idle", "session", "muted", "music" };
+static const char *ipc_mode_names[] = { "idle", "session", "muted", "music", "sleep" };
 
 const char *ipc_mode_name(int mode) { return ipc_mode_names[mode]; }
 
@@ -210,14 +210,15 @@ static void ipc_handle_control(ipc_t *ipc, const uint8_t *payload, uint16_t len)
     buf[len] = 0;
     if (strstr(buf, "\"set_mode\"")) {
         int mode = -1;
-        for (int m = 0; m < 4; m++) {
+        for (int m = 0; m < 5; m++) {
             char pat[32];
             snprintf(pat, sizeof pat, "\"mode\":\"%s\"", ipc_mode_names[m]);
             if (strstr(buf, pat)) { mode = m; break; }
         }
         if (mode >= 0) {
             ipc->mode = mode;
-            if (mode == IPC_MODE_SESSION || mode == IPC_MODE_MUTED)
+            if (mode == IPC_MODE_SESSION || mode == IPC_MODE_MUTED ||
+                mode == IPC_MODE_SLEEP)
                 ipc->kill_segment = 1;
             fe_log("IPC_MODE %s", ipc_mode_names[mode]);
             char ack[128];

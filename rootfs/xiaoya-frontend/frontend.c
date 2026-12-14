@@ -732,6 +732,7 @@ int frontend_run(const frontend_config_t *cfg)
     double next_stats = fe_now_mono() + cfg->stats_sec;
 
     int prev_ipc_mode = ipc.mode;
+    int sleeping = 0;
     aec_webrtc_t *webrtc_aec[BEAM_NUM];
     int webrtc_ready = 0;
     for (int k = 0; k < BEAM_NUM; k++) {
@@ -774,6 +775,58 @@ int frontend_run(const frontend_config_t *cfg)
         ipc.kill_segment = 0; /* mode change: mww suppression is modal */
         double now = fe_elapsed();
         if (cfg->duration > 0 && now >= cfg->duration) break;
+
+        /* Low-power night sleep: close ALSA capture completely so there are
+         * zero DMA interrupts, zero AEC/beam/MWW inference (~0% CPU), and
+         * wait purely on IPC commands to wake up in <50ms. */
+        if (ipc.mode == IPC_MODE_SLEEP && !cfg->use_stdin) {
+            if (!sleeping) {
+                capture_close(&cap);
+                sleeping = 1;
+                fe_log("ENTER_SLEEP capture closed (low-power idle)");
+            }
+            struct pollfd spfds[2];
+            int snp = 0;
+            if (ipc.listen_fd >= 0) {
+                spfds[snp].fd = ipc.listen_fd; spfds[snp].events = POLLIN; spfds[snp].revents = 0; snp++;
+            }
+            if (ipc.client_fd >= 0) {
+                spfds[snp].fd = ipc.client_fd;
+                spfds[snp].events = POLLIN | (ipc.out_len > 0 ? POLLOUT : 0);
+                spfds[snp].revents = 0;
+                snp++;
+            }
+            int pr = poll(spfds, snp, 250);
+            if (pr < 0 && errno != EINTR) {
+                perror("poll sleep");
+                break;
+            }
+            continue;
+        }
+        if (sleeping) {
+            sleeping = 0;
+            capture_init(&cap, cfg->use_notch);
+            if (capture_open(&cap, cfg->dev, cfg->ref_dev,
+                             cfg->use_stdin, cfg->use_aec) < 0) {
+                fe_log("EXIT_SLEEP capture_open failed");
+                break;
+            }
+            aec.active = (cfg->use_aec && cap.ref_fd >= 0);
+            if (aec.active && aec_mc_start(&aec) < 0) {
+                fe_log("EXIT_SLEEP AEC_REINIT_FAILED - degrading to no-AEC");
+                aec.active = 0;
+            } else if (!aec.active) {
+                aec_mc_pre_init(&aec);
+            }
+            vad_reset(&vad);
+            wake.ring_filled = 0;
+            wake.lane_ring_filled = 0;
+            aec.ref_hold = 0; aec.engaged = 0;
+            win_raw_ss = win_clean_ss = win_ref_ss = 0; win_aec_frames = 0;
+            aec.cum_raw_ss = aec.cum_clean_ss = 0; aec.cum_frames = 0;
+            fe_log("EXIT_SLEEP capture reopened aec=%d", aec.active);
+            continue;
+        }
 
         if (cap.ref_fd >= 0 && capture_ref_drain(&cap)) cap.ref_xrun = 1;
         /* drain mic into the accumulator every iteration too, so

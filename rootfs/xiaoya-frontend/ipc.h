@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include "fe_common.h"
 
-enum { IPC_MODE_IDLE, IPC_MODE_SESSION, IPC_MODE_MUTED, IPC_MODE_MUSIC };
+enum { IPC_MODE_IDLE, IPC_MODE_SESSION, IPC_MODE_MUTED, IPC_MODE_MUSIC, IPC_MODE_SLEEP };
 
 #define IPC_OUT_CAP (256 * 1024)
 
